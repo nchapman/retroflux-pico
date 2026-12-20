@@ -6,8 +6,8 @@ system = "PICO-8"
 
 [reference]
 name = "fake-08"
-revision = "0.0.2.20a 814991a"
-sha256 = "550277c8db1082bcb79d7720db22c7441630684b8b21cce82764c066155f05cb"
+revision = "0.0.2.20a 814991a seed1"
+sha256 = "a6041f0c522d87afca245f346333dadc3b04df786a8ffb7b3fee8ed28306f20a"
 
 [modes.standard]
 content = "PICO"

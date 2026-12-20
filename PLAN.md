@@ -58,9 +58,11 @@ process-global machine, ambient file access or wall-clock driven frame loop.
 
 ## Determinism is a design constraint
 
-`vm.cpp` seeds from host time and exposes calendar reads; `synth.cpp` uses
-`rand()` for noise. Model these dependencies explicitly. Separate the observed
-reference behavior from any proposed controlled-clock experiment. Never hide
+Stock `vm.cpp` seeds from host time. Match the [seed1 reference](suites/gameplay/README.md#reconstruct-seed1)
+for acceptance: use raw 16.16 bits `0x00010000` at the three implicit seed
+sites, with the normal upstream RNG initialization and warm-up. Preserve
+explicit guest `srand()` semantics. Calendar reads and `synth.cpp` noise
+are separate dependencies; do not reset them with the guest RNG. Never hide
 randomness with a game-specific seed or silently patch a reference build.
 
 Use a versioned checkpoint bound to cartridge, configuration and runtime

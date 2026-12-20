@@ -1,9 +1,8 @@
 # PICO-8 acceptance contract
 
-**Starter only.** The placeholder bar and tone are not an emulator. The
-[reference](suites/gameplay/README.md) is built and pinned, not yet exercised.
-The proposed pilot is not a gameplay claim. Begin the [port](PLAN.md) now;
-recording and implementation can proceed independently.
+**Candidate still synthetic.** The [seed1 reference pilot](suites/gameplay/README.md#reviewed-pilot)
+passed independent replay and a geometry negative control. Begin the
+[port](PLAN.md) now; recording and implementation can proceed independently.
 
 ## Scope
 
