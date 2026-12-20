@@ -86,6 +86,7 @@ impl Value {
     pub fn int(n: i32) -> Self {
         Self::Num(n << 16)
     }
+    #[inline(always)]
     pub fn number(&self) -> i32 {
         match self {
             Self::Num(n) => *n,

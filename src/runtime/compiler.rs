@@ -49,6 +49,7 @@ pub(super) enum Op {
     EmptyScope,
     Exit(usize, usize),
     MarkLocal(usize),
+    MarkExpression(usize),
     AssignLocal(usize, usize),
     LocalKey(usize),
     WithNumber(i32, Arithmetic),
@@ -317,6 +318,12 @@ fn fuse_loads(ops: &mut [Op]) {
                 _,
                 Op::StoreLocal(dst),
             ] if a == dst => Op::AssignLocal(*a, *b),
+            [
+                Op::MarkLocal(a),
+                _,
+                Op::WithLocal(..) | Op::LocalPair(..),
+                ..,
+            ] => Op::MarkExpression(*a),
             _ => continue,
         };
     }

@@ -86,7 +86,7 @@ fn captured_at<'a>(
         .ok_or("missing local")?;
     // Captured bindings can change value, but never parent. Remember each
     // complete span lazily so closures sharing a chain share its shortcuts.
-    const STRIDE: usize = 16;
+    const STRIDE: usize = 8;
     for _ in 0..depth / STRIDE {
         if let Some(Object::Local(_, _, _, Some(target))) = objects.get(id) {
             id = *target;
@@ -172,7 +172,7 @@ impl Frame {
             Ok(0)
         }
     }
-    #[inline]
+    #[inline(never)]
     fn direct(
         &mut self,
         objects: &mut [Object],
@@ -477,7 +477,7 @@ impl Frame {
         }
         Ok(())
     }
-    #[inline]
+    #[inline(always)]
     fn for_next(
         &mut self,
         objects: &mut [Object],
@@ -537,6 +537,18 @@ impl Frame {
             self.stack.push(v);
         }
         Ok(0)
+    }
+    #[inline(always)]
+    fn short(&mut self, truth: bool, to: usize, mut pc: usize, fuel: &mut usize) -> Answer<usize> {
+        let v = self.stack.last().ok_or("missing operand")?;
+        if v.truth() == truth {
+            charge(fuel, v.bytes_len() / 16)?;
+            pc = to;
+        } else {
+            self.stack.pop();
+        }
+
+        Ok(pc)
     }
     #[inline]
     fn control(
@@ -601,18 +613,32 @@ impl Frame {
         &mut self,
         objects: &mut [Object],
         depth: usize,
-        next: Option<&Op>,
+        tail: &[Op],
         fuel: &mut usize,
-    ) -> Answer<()> {
-        let Some(Op::Push(key)) = next else {
+    ) -> Answer<usize> {
+        let Some(Op::Push(key)) = tail.first() else {
             unreachable!()
         };
         let t = local_at(objects, self, depth)?;
         charge(fuel, 1 + t.bytes_len() / 16 + key.bytes_len() / 16)?;
         let t = t.clone();
+        if let (Value::Table(id), Value::Num(n), Some(Op::LocalIndex)) = (&t, key, tail.get(1))
+            && self.stack.len() <= 65534
+            && let Some(Object::Table(table)) = objects.get(*id)
+            && let Some(v) = table.numeric_item(*n)
+        {
+            charge(fuel, 1)?;
+            if let Value::Num(rhs) = v
+                && let Some(Op::Binary(kind, _)) = tail.get(2)
+            {
+                return Ok(2 + self.combine(*kind, *rhs, fuel)?);
+            }
+            self.stack.push(v.clone());
+            return Ok(2);
+        }
         self.stack.push(t);
         self.stack.push(key.clone());
-        Ok(())
+        Ok(1)
     }
     // Bypass the mark and temporary values for numeric indexing without
     // metamethods or a numeric update. Otherwise resume at the second load.
@@ -656,6 +682,129 @@ impl Frame {
         Ok(1)
     }
 
+    #[inline]
+    fn mark_expression(
+        &mut self,
+        depth: usize,
+        tail: &[Op],
+        objects: &mut [Object],
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        let skip = self.expression(depth, tail, objects, fuel)?;
+        if skip != 0 {
+            return Ok(skip);
+        }
+        self.mark_local(depth, objects, fuel)?;
+        Ok(1)
+    }
+    // Keep a numeric prefix of a marked expression in a register. Stop at
+    // the first unsupported operand so dispatch can resume at its original
+    // PC, including when guest arithmetic invokes a yielding metamethod.
+    #[inline(never)]
+    fn expression(
+        &mut self,
+        depth: usize,
+        tail: &[Op],
+        objects: &mut [Object],
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        if self.stack.len() > 65533 || self.marks.len() >= 256 {
+            return Ok(0);
+        }
+        let Value::Num(mut acc) = *local_at(objects, self, depth)? else {
+            return Ok(0);
+        };
+        let mut i = 1;
+        loop {
+            let (kind, rhs, skip) = match &tail[i..] {
+                [Op::WithLocal(b, k), _, ..] => {
+                    let Value::Num(n) = *local_at(objects, self, *b)? else {
+                        break;
+                    };
+                    (*k, n, 2)
+                }
+                [
+                    Op::LocalPair(a, b, Arithmetic::Mul),
+                    _,
+                    _,
+                    Op::Binary(k, _),
+                    ..,
+                ] => {
+                    let Value::Num(x) = *local_at(objects, self, *a)? else {
+                        break;
+                    };
+                    let Value::Num(y) = *local_at(objects, self, *b)? else {
+                        break;
+                    };
+                    (*k, fixed::multiply(x, y), 4)
+                }
+                _ => break,
+            };
+            let Some(Value::Num(result)) = kind.evaluate(acc, rhs) else {
+                break;
+            };
+            acc = result;
+            i += skip;
+        }
+        if i == 1 {
+            return Ok(0);
+        }
+        charge(fuel, i)?;
+        self.mark()?;
+        self.stack.push(Value::Num(acc));
+        Ok(i)
+    }
+    // If the iterator state is still frame-local, advance a two-variable
+    // native next loop without transferring control back to the VM. Captured
+    // state and other iterators use the ordinary IterCall path.
+    #[inline]
+    fn pairs(
+        &mut self,
+        ops: &[Op],
+        pc: usize,
+        objects: &[Object],
+        fuel: &mut usize,
+        handles: &mut Handles,
+    ) -> Answer<Option<usize>> {
+        let [.., iter, state, key] = self.locals.as_mut_slice() else {
+            return Ok(None);
+        };
+        let Value::Native(name) = &iter.value else {
+            return Ok(None);
+        };
+        let Value::Table(id) = state.value else {
+            return Ok(None);
+        };
+        if name.as_str() != "next" || self.stack.len() > 65533 || self.marks.len() > 254 {
+            return Ok(None);
+        }
+        let Some(Op::IterNext(names, to)) = ops.get(pc + 5) else {
+            return Ok(None);
+        };
+        let [a, b] = names.as_slice() else {
+            return Ok(None);
+        };
+        let Some(Object::Table(t)) = objects.get(id) else {
+            return Ok(None);
+        };
+        // Five instructions through Call, two arguments, next, and IterNext.
+        charge(fuel, 9 + key.value.bytes_len() / 16)?;
+        let Some((k, v)) = t.next(&key.value) else {
+            return Ok(Some(*to));
+        };
+        charge(fuel, 8)?;
+        let key_id = handles.reserve();
+        let value_id = handles.reserve();
+        // Reservations are monotonic until collection. Check the higher
+        // handle before advancing the key or installing either binding.
+        if value_id >= 131072 {
+            return Err("guest heap limit".into());
+        }
+        key.value = k.clone();
+        self.bind_one(key_id, a, k);
+        self.bind_one(value_id, b, v);
+        Ok(Some(pc + 6))
+    }
     #[inline]
     pub(super) fn dispatch<'a>(
         &mut self,
@@ -733,6 +882,15 @@ impl Frame {
                         break &Op::Collect;
                     }
                 }
+                Op::IterCall => {
+                    let Some(next) = self.pairs(ops, pc, objects, fuel, handles)? else {
+                        break op;
+                    };
+                    pc = next;
+                    if handles.full() {
+                        break &Op::Collect;
+                    }
+                }
                 Op::ForNext(name, to) => {
                     if !self.for_next(objects, name, handles, fuel)? {
                         pc = *to;
@@ -748,8 +906,7 @@ impl Frame {
                     }
                 }
                 Op::LocalKey(depth) => {
-                    self.local_key(objects, *depth, ops.get(pc), fuel)?;
-                    pc += 1;
+                    pc += self.local_key(objects, *depth, &ops[pc..], fuel)?;
                 }
                 Op::AssignLocal(a, b) => {
                     pc += self.assign_local((*a, *b), &ops[pc..], objects, fuel, handles)?;
@@ -761,18 +918,13 @@ impl Frame {
                     self.mark_local(*depth, objects, fuel)?;
                     pc += 1;
                 }
+                Op::MarkExpression(a) => {
+                    pc += self.mark_expression(*a, &ops[pc..], objects, fuel)?
+                }
                 Op::Enter => self.enter()?,
                 Op::Leave => self.leave()?,
                 Op::Mark => self.mark()?,
-                Op::Short(truth, to) => {
-                    let v = self.stack.last().ok_or("missing operand")?;
-                    if v.truth() == *truth {
-                        charge(fuel, v.bytes_len() / 16)?;
-                        pc = *to;
-                    } else {
-                        self.stack.pop();
-                    }
-                }
+                Op::Short(truth, to) => pc = self.short(*truth, *to, pc, fuel)?,
                 _ => break op,
             }
         };

@@ -231,6 +231,113 @@ fn all_shares_progress_with_ordinary_calls() {
 }
 
 #[test]
+fn numeric_prefixes_preserve_fuel_and_resume_at_guest_arithmetic() {
+    let mut program = Program::compile(
+        br#"
+        local a,b,c,d=2,3,4,5
+        local t=setmetatable({},{__add=function(x,y) return x+11 end})
+        local sum=a*b+c*d
+        local diff=a-b*c+d
+        local mixed=a*b+t
+        local cmp=a*b<c*d
+        printh(sum,diff,mixed,cmp)
+    "#,
+    )
+    .unwrap();
+    let fast = run(&program);
+    let mut count = 0;
+    for op in &mut program.0[0].ops {
+        if matches!(op, Op::MarkExpression(_)) {
+            *op = Op::Mark;
+            count += 1;
+        }
+    }
+    assert!(count >= 4);
+    let ordinary = run(&program);
+    assert_eq!(
+        ordinary.0,
+        [vec![
+            Value::int(26),
+            Value::int(-5),
+            Value::int(17),
+            Value::Bool(true)
+        ]]
+    );
+    assert_eq!(fast, ordinary);
+}
+
+#[test]
+fn numeric_constant_indices_match_ordinary_loads_with_holes_and_metatables() {
+    let mut program = Program::compile(
+        br#"
+        local t={7,nil,9}
+        local a=3+t[1]
+        local b=t[2]
+        setmetatable(t,{__index=function(_,k) return k+12 end})
+        local c=4+t[2]
+        printh(a,b,c,t[3])
+    "#,
+    )
+    .unwrap();
+    let fast = run(&program);
+    let mut count = 0;
+    for op in &mut program.0[0].ops {
+        if let Op::LocalKey(depth) = op {
+            *op = Op::LoadLocal(*depth);
+            count += 1;
+        }
+    }
+    assert!(count >= 2);
+    let ordinary = run(&program);
+    assert_eq!(
+        ordinary.0,
+        [vec![
+            Value::int(10),
+            Value::Nil,
+            Value::int(18),
+            Value::int(9)
+        ]]
+    );
+    assert_eq!(fast, ordinary);
+}
+
+#[test]
+fn pairs_does_not_consume_a_key_when_binding_runs_out_of_fuel() {
+    let program = Program::compile(b"for k,v in pairs(t) do printh(k,v) end").unwrap();
+    let ops = &program.0[0].ops;
+    let pc = ops
+        .iter()
+        .position(|op| matches!(op, Op::IterCall))
+        .unwrap();
+    let mut vm = Vm::new();
+    vm.fuel = 100;
+    let table = vm.table().unwrap();
+    vm.set(&table, Value::int(1), Value::int(42)).unwrap();
+    let mut frame = super::Frame::new(0, None, super::Results::Discard);
+    frame.pc = pc;
+    for value in [
+        Value::Native(String::from("next").into()),
+        table,
+        Value::Nil,
+    ] {
+        frame.bind_one(vm.free.reserve(), &"slot".into(), value);
+    }
+    // The call fits, but the two loop variables need eight more units.
+    let error = frame
+        .dispatch(
+            ops,
+            &mut vm.objects,
+            &mut 17,
+            &mut Output::default(),
+            &mut vm.free,
+        )
+        .unwrap_err();
+    assert_eq!(error, "guest instruction budget exceeded");
+    assert_eq!(frame.locals.len(), 3);
+    assert_eq!(frame.locals[2].value, Value::Nil);
+}
+
+#[test]
 fn pairs_matches_ordinary_mark_for_sparse_array_and_long_key() {
     let mut program = Program::compile(
         br#"local t={10,nil,false}
