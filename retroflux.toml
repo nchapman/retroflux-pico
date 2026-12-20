@@ -1,0 +1,22 @@
+version = 1
+
+[project]
+name = "retroflux-pico"
+system = "PICO-8"
+
+[reference]
+name = "fake-08"
+revision = "0.0.2.20a 814991a"
+sha256 = "550277c8db1082bcb79d7720db22c7441630684b8b21cce82764c066155f05cb"
+
+[modes.standard]
+content = "PICO"
+presets = "suites/gameplay/presets/standard.json"
+player = "model"
+
+# [suites.standard]
+# mode = "standard"
+# group = "acceptance"
+# plan = "suites/gameplay/acceptance/standard.json"
+# workspace = "gameplay/standard"
+# pins = "suites/gameplay/acceptance/standard.sha256"
