@@ -87,6 +87,7 @@ pub(super) enum Op {
     ForNext(Name, usize),
     IterCall,
     IterNext(Vec<Name>, usize),
+    DrawGate(usize),
     Sample(Poll),
     Yield,
 }
@@ -361,6 +362,7 @@ impl Compiler<'_> {
         let dest = self.ops.len();
         match &mut self.ops[at] {
             Op::Branch(i)
+            | Op::DrawGate(i)
             | Op::Short(_, i)
             | Op::Jump(i, _)
             | Op::ForNext(_, i)
@@ -408,7 +410,11 @@ impl Compiler<'_> {
         self.emit(Op::Sample(Poll::Update30));
         self.callback("_update");
         self.patch(draw);
+        let gate = cfg!(feature = "pico8-027").then(|| self.emit(Op::DrawGate(0)));
         self.callback("_draw");
+        if let Some(at) = gate {
+            self.patch(at);
+        }
         self.emit(Op::Yield);
         self.emit(Op::Jump(start, 0));
     }

@@ -108,7 +108,7 @@ impl Value {
             _ => b"[function]".to_vec(),
         }
     }
-    fn bytes_len(&self) -> usize {
+    pub(crate) fn bytes_len(&self) -> usize {
         if let Self::Bytes(s) = self {
             s.len()
         } else {
@@ -134,6 +134,10 @@ pub(crate) enum Poll {
 pub(crate) trait Devices {
     fn call(&mut self, name: &str, args: &[Value]) -> Answer<Vec<Value>>;
     fn sample(&mut self, poll: Poll);
+    fn charge_cpu(&mut self, _cycles: u32) {}
+    fn draw_due(&mut self) -> bool {
+        true
+    }
     fn random(&mut self, range: i32) -> i32;
     fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32;
 }
@@ -448,6 +452,11 @@ impl Vm {
                 } else {
                     *self.slot(0)? = key;
                     self.bind(names, args)?;
+                }
+            }
+            Op::DrawGate(end) => {
+                if !devices.draw_due() {
+                    self.frame()?.pc = *end;
                 }
             }
             Op::Sample(poll) => devices.sample(*poll),

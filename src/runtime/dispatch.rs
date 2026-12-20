@@ -20,6 +20,40 @@ pub(super) enum Arithmetic {
     Ge,
     Other,
 }
+impl Op {
+    #[inline(always)]
+    fn fetch<'a>(ops: &'a [Op], pc: usize, devices: &mut impl Devices) -> Answer<&'a Op> {
+        let op = ops.get(pc).ok_or("invalid program counter")?;
+        if cfg!(feature = "pico8-027") {
+            devices.charge_cpu(op.cycles(ops.get(pc + 1)));
+        }
+        Ok(op)
+    }
+
+    // Approximate register-VM costs for the stack operations. Marks and
+    // lexical scopes have no corresponding work in the console VM.
+    fn cycles(&self, next: Option<&Op>) -> u32 {
+        match self {
+            Op::Mark | Op::Enter | Op::Leave | Op::EmptyScope | Op::Bind(_) | Op::StoreLocal(_) => {
+                0
+            }
+            Op::StoreMany(targets) => targets.len() as u32,
+            Op::LoadLocal(_) if matches!(next, Some(Op::Index(_))) => 0,
+            Op::LoadGlobal(_)
+            | Op::StoreGlobal(_)
+            | Op::ForNext(..)
+            | Op::Exit(..)
+            | Op::New
+            | Op::ReadField(..)
+            | Op::LocalField(_)
+            | Op::LocalIndex
+            | Op::Index(_) => 2,
+            Op::Call(_) | Op::LocalKey(_) | Op::FieldOperand(..) | Op::IterNext(..) => 3,
+            Op::Closure(_) | Op::IterCall => 4,
+            _ => 1,
+        }
+    }
+}
 impl Arithmetic {
     pub fn decode(name: &str) -> Self {
         match name {
@@ -904,7 +938,7 @@ impl Frame {
         }
         let mut pc = self.pc;
         let pending = loop {
-            let op = ops.get(pc).ok_or("invalid program counter")?;
+            let op = Op::fetch(ops, pc, devices)?;
             if self.stack.len() > 65536 {
                 return Err("guest stack limit".into());
             }

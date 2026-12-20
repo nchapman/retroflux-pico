@@ -117,6 +117,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             std::array::from_fn(|i| i32::from(ram.0[0x5f20 + i].min(128)));
         let sx = 1 + i32::from(p.mode & WIDE != 0);
         let sy = 1 + i32::from(p.mode & TALL != 0);
+        // Striped wide glyphs light the right column of each pair on 0.2.7.
+        let stripe_x = if crate::machine::PICO8 { sx - 1 } else { 0 };
         let end_x = right.min(x + glyph.width * sx);
         let end_y = bottom.min(y + glyph.height.min(8) * sy);
         if end_x <= left.max(x) || end_y <= top.max(y) {
@@ -132,7 +134,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             let row = glyph.rows[(dy / sy) as usize];
             for px in left.max(x)..end_x {
                 let dx = px - x;
-                let stripe = p.mode & STRIPE != 0 && (dx % sx != 0 || dy % sy != 0);
+                let stripe = p.mode & STRIPE != 0 && (dx % sx != stripe_x || dy % sy != 0);
                 let mark = !stripe && row & (1 << (dx / sx)) != 0;
                 let color = if mark != (p.mode & INVERT != 0) {
                     fg

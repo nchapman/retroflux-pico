@@ -41,6 +41,34 @@ fn official_clock_distinguishes_startup_and_both_callback_rates() {
     }
 }
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn table_random_uses_eight_fractional_bits() {
+    let mut host=load(b"srand(1) local a={1,2,3,4,5,6,7,8,9,10,11,12,13} if rnd(a)==4 and rnd(a)==8 and rnd(a)==2 then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn startup_work_advances_the_clock_in_thirtieths() {
+    for (callback, ticks, time) in [("_update60", 2, "0x0.1555"), ("_update", 3, "0x0.1999")] {
+        let source = format!(
+            "function _init() for i=1,10 do spr(0,0,0,16,16) end boot=t() end function {callback}() if boot==0x0.1111 and t()=={time} then cls(8) end end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(ticks).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes(),
+            "{callback}"
+        );
+    }
+}
+
 #[test]
 fn reset_reinstalls_the_same_cart_and_cold_phase() {
     let mut host = load(DRAW);
@@ -334,6 +362,18 @@ fn temporary_table_result_does_not_inherit_sandbox_fields() {
     );
 }
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn missing_local_table_fields_do_not_resolve_global_bindings() {
+    let mut host=load(b"ink=8 local t={} local key='ink' if t.ink==nil and t[key]==nil and t.cls==nil then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[cfg(not(feature = "pico8-027"))]
 #[test]
 fn missing_fields_fall_back_to_cart_sandbox_except_for_rawget() {
     let mut host = load(b"ink=8 local t={} if rawget(t,'ink')==nil then t.cls(t.ink) end");
@@ -419,6 +459,54 @@ fn explicit_draw_flip_does_not_age_a_button_twice_in_one_step() {
                 &ink.to_ne_bytes(),
                 "{callback} age={age}"
             );
+        }
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn first_draw_shares_the_initial_thirtieth_with_boot_work() {
+    for (sprites, skips) in [(0, false), (4, true), (9, false)] {
+        let source = format!(
+            "n=0 function _init() for i=1,{sprites} do spr(0,0,0,16,16) end end function _update60() n+=1 end function _draw() if n==1 then for i=1,5 do spr(0,0,0,16,16) end end cls(n) end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(2).unwrap();
+        let first = host.video.last_frame().unwrap().data[..2].to_vec();
+        host.run_frames(1).unwrap();
+        assert_eq!(
+            first == host.video.last_frame().unwrap().data[..2],
+            skips,
+            "{sprites}"
+        );
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn over_budget_draw_doubles_updates_for_two_presentations() {
+    // 0.2.7 -x: five full-screen sprites cost ~1.17 frames at 60 Hz.
+    // Clipping half away or using 30 Hz leaves the same work under budget.
+    for (callback, stride, x, skips) in [
+        ("_update60", 1, 0, true),
+        ("_update60", 1, 64, false),
+        ("_update", 2, 0, false),
+    ] {
+        let source = format!(
+            "n=0 function {callback}() n+=1 end function _draw() if n==2 then for i=1,5 do spr(0,{x},0,16,16) end end cls(n) end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(1).unwrap();
+        let mut last = vec![];
+        for n in 1..=7 {
+            host.run_frames(stride).unwrap();
+            let pixel = &host.video.last_frame().unwrap().data[..2];
+            assert_eq!(
+                pixel == last,
+                skips && matches!(n, 3 | 5),
+                "{callback} x={x} update {n}"
+            );
+            last = pixel.to_vec();
         }
     }
 }

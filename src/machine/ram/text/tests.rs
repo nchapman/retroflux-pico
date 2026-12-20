@@ -84,7 +84,8 @@ fn layout_wrap_and_line_heights() {
 fn inline_glyph_scaling_outline_and_background() {
     let mut r = Ram::new(&[]);
     assert_eq!(print(&mut r, b"\x06p\x06:0300000000000000", &[0, 0]), 16);
-    assert_eq!(&r.0[0x6000..0x6002], &[6, 6]);
+    let pair = if crate::machine::PICO8 { 0x60 } else { 6 };
+    assert_eq!(&r.0[0x6000..0x6002], &[pair, pair]);
     assert_eq!(r.0[0x6040], 0);
     assert_eq!(r.0[Y], 16);
     r.0[FONT..FONT + 3].copy_from_slice(&[4, 8, 6]);
@@ -163,12 +164,18 @@ fn underline_selects_the_text_ink_after_a_pen_write() {
 }
 
 #[test]
-fn negative_fractional_arguments_truncate_before_layout_and_palette_lookup() {
+fn negative_fractional_arguments_convert_before_layout_and_palette_lookup() {
     let mut r = Ram::new(&[]);
     let result = r
         .bus(|_, _, _| {})
         .print_text(b"\x06:0100000000000000", &[-32768, -1, -98304]);
-    assert_eq!(r.0[0x6000], 15);
-    assert_eq!(result, [8 << 16]);
-    assert_eq!(&r.0[PEN..=Y], &[255, 0, 8]);
+    if crate::machine::PICO8 {
+        assert_eq!(r.0[0x6000], 0);
+        assert_eq!(result, [7 << 16]);
+        assert_eq!(&r.0[PEN..=Y], &[254, 255, 7]);
+    } else {
+        assert_eq!(r.0[0x6000], 15);
+        assert_eq!(result, [8 << 16]);
+        assert_eq!(&r.0[PEN..=Y], &[255, 0, 8]);
+    }
 }

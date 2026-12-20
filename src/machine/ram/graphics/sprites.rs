@@ -253,6 +253,11 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if left >= right || top >= bottom {
             return;
         }
+        if crate::machine::PICO8 {
+            self.cycles = self
+                .cycles
+                .saturating_add((2 * (right - left) * (bottom - top)) as u32);
+        }
         let sheet = state.sheet;
         let screen = state.screen;
         // A packed read must not hide a write to the next source pixel.

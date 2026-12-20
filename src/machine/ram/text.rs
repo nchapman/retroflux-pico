@@ -128,16 +128,22 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if implicit {
             self.scroll_text(121);
         }
-        // picoluaapi.cpp implicitly converts fix32 through double, so negative
-        // fractions truncate toward zero rather than rounding down.
+        // FAKE-08 converts implicitly through double. PICO-8 takes the high word.
+        let integer = |v: i32| {
+            if crate::machine::PICO8 {
+                v >> 16
+            } else {
+                v / 65536
+            }
+        };
         let (x, y) = if implicit {
             (self.ram.0[X].into(), self.ram.0[Y].into())
         } else {
-            (args[0] / 65536, args[1] / 65536)
+            (integer(args[0]), integer(args[1]))
         };
         let ink = args
             .get(if implicit { 0 } else { 2 })
-            .map_or(self.ram.0[PEN], |v| (v / 65536) as u8);
+            .map_or(self.ram.0[PEN], |v| integer(*v) as u8);
         self.write(PEN, ink);
         self.write(X, x as u8);
         self.write(Y, y as u8);

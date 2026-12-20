@@ -88,6 +88,17 @@ mod official {
     }
 
     #[test]
+    fn line_excludes_half_pixel_ties_outside_the_near_clip_edge() {
+        let mut r = Ram::new(&[]);
+        call(&mut r, "clip", &[4, 4, 8, 8]);
+        call(&mut r, "line", &[3, 4, 4, 6, 7]);
+        call(&mut r, "line", &[4, 3, 6, 4, 7]);
+        assert_eq!(r.nibble(r.screen(), 4, 5), Some(0));
+        assert_eq!(r.nibble(r.screen(), 5, 4), Some(0));
+        assert_eq!(r.nibble(r.screen(), 6, 4), Some(7));
+    }
+
+    #[test]
     fn line_rounds_fixed_point_half_steps_from_the_upper_endpoint() {
         let mut r = Ram::new(&[]);
         for (n, d, mid) in [(4, 1, 11), (4, -1, 10), (6, 1, 10), (6, -1, 9)] {

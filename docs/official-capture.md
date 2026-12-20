@@ -54,7 +54,11 @@ baseline for a different player version or after editing the cart or hook.
 Add `--pico8-027` to either command to test the experimental 0.2.7 profile.
 It selects Cargo feature `pico8-027` (also available on the libretro export)
 for black, fractional drawing and map coordinates, clipping, line rounding,
-flipped and stretched sprite sampling, `rnd(0)` and the `-x` callback clock. Save states are profile-specific.
+flipped and stretched sprite sampling, text placement, table lookups,
+`rnd(0)`, `rnd(table)` and the `-x` callback clock. Save states are
+profile-specific. The virtual workload estimate accounts for startup time
+and skipped draws separately from the VM safety limit. It approximates
+instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
 The default remains FAKE-08; build without the feature for frozen acceptance.
 The feature does not provide a font. With a matching private font, all 264
 Signal Run samples matched 0.2.7 at RGB565; with the FAKE-08 comparison font,
@@ -67,9 +71,16 @@ tests the comparator. Neither replaces frozen gameplay acceptance.
 ## Standard gameplay diagnostic (0.2.7)
 
 With `pico8-027` and a matching private font, all 25 standard routes exceeded
-90% matching RGB565 pixels. Across 17,372 observations, 11,841 were identical;
-12 routes matched throughout. These are **video diagnostics**, not audio or
-frame-exact acceptance. The lowest pixel match was Pullfrog (95.10%).
+99% matching RGB565 pixels. Across 17,372 observations, 15,752 were identical;
+21 routes matched throughout. These are **video diagnostics**, not audio or
+frame-exact acceptance. Four routes still differed:
+
+| Route | Matching pixels | First differing observation (1-based) |
+| --- | ---: | ---: |
+| Birds with Guns | 99.29157% | 1 |
+| Dusk Child | 99.96737% | 35 |
+| Nanoman | 99.99941% | 549 |
+| To a Starling | 99.39606% | 156 |
 
 The private run used the standard lock with checksum
 `3a03c9af96d6aa14c005173deabb045f5f49cc4fd631a3ab4f656e319ff24505`.

@@ -2,6 +2,7 @@
 //! execution, devices and phase participate in a checkpoint.
 mod devices;
 mod ram;
+mod timing;
 use crate::{
     audio::Audio,
     cart::Cart,
@@ -17,7 +18,7 @@ pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const SAVE_SIZE: usize = 32 + 256;
 // The profiles share the same machine but differ in guest-visible behavior.
 const PICO8: bool = cfg!(feature = "pico8-027");
-const VERSION: &[u8] = if PICO8 { b"P827" } else { b"P8\0\x02" };
+const VERSION: &[u8] = if PICO8 { b"P8T1" } else { b"P8\0\x02" };
 const RAM_END: usize = 36 + 65536;
 
 #[derive(Serialize, Deserialize, Default)]
@@ -25,6 +26,8 @@ struct State {
     frames: u64,
     vm: Option<Vm>,
     input: Input,
+    #[cfg_attr(not(feature = "pico8-027"), serde(skip))]
+    timing: timing::Timing,
     audio: Audio,
     key: Option<[u8; 32]>,
 }
@@ -112,14 +115,21 @@ impl Machine {
             buttons,
             edges,
             input: &mut state.input,
+            timing: &mut state.timing,
             frame: state.frames,
             sampled: false,
         };
+        if PICO8 {
+            console.bus.cycles = console.timing.pending;
+        }
         state
             .vm
             .as_mut()
             .ok_or("missing VM")?
             .run(program, &mut console)?;
+        if PICO8 {
+            console.timing.pending = console.bus.cycles;
+        }
         #[cfg(feature = "profile")]
         crate::profile::step(console.sampled);
         state.frames = state.frames.wrapping_add(1);

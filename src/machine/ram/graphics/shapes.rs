@@ -141,7 +141,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         for major in lo.max(start.min(end))..hi.min(start.max(end) + 1) {
             let distance = i64::from((major - start).abs());
             let v = if crate::machine::PICO8 {
-                minor + ((distance * slope + 0x8000) >> 16) as i32
+                // Clip the unrounded coordinate: the exact outside half
+                // pixel is excluded even though it would round onto the edge.
+                let rounded = (i64::from(minor) << 16) + distance * slope + 0x8000;
+                if rounded <= (i64::from(if steep { l } else { t }) << 16) {
+                    continue;
+                }
+                (rounded >> 16) as i32
             } else {
                 let offset = (distance * i64::from(delta.abs()) + length / 2) / length;
                 minor + delta.signum() * offset as i32

@@ -140,8 +140,9 @@ impl Vm {
         let result = match name {
             "rnd" => {
                 if let Value::Table(_) = a {
-                    let n = devices.random((self.length(a)? as i32) << 16);
-                    self.get(a, &Value::int(1 + (n >> 16)))?
+                    let shift = if cfg!(feature = "pico8-027") { 8 } else { 16 };
+                    let n = devices.random((self.length(a)? as i32) << shift);
+                    self.get(a, &Value::int(1 + (n >> shift)))?
                 } else {
                     Value::Num(devices.random(if args.is_empty() { 65536 } else { a.number() }))
                 }

@@ -500,7 +500,11 @@ impl Vm {
                 }
                 Value::Table(next) => id = next,
                 _ => {
-                    let v = if fallback && origin != 0 && matches!(k, Value::Bytes(_)) {
+                    let v = if !cfg!(feature = "pico8-027")
+                        && fallback
+                        && origin != 0
+                        && matches!(k, Value::Bytes(_))
+                    {
                         self.get(&Value::Table(0), &k)?
                     } else {
                         Value::Nil
@@ -602,7 +606,7 @@ impl Vm {
                     super::Results::One,
                     fallback,
                 );
-            } else if fallback && id != 0 {
+            } else if !cfg!(feature = "pico8-027") && fallback && id != 0 {
                 self.load_global(field)?
             } else {
                 Value::Nil

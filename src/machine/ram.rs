@@ -71,13 +71,18 @@ impl Ram {
     }
 
     pub fn bus<F: FnMut(usize, u8, u8)>(&mut self, store: F) -> Bus<'_, F> {
-        Bus { ram: self, store }
+        Bus {
+            ram: self,
+            store,
+            cycles: 0,
+        }
     }
 }
 
 pub(super) struct Bus<'a, F> {
     pub(super) ram: &'a mut Ram,
     store: F,
+    pub(super) cycles: u32,
 }
 
 impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {

@@ -53,12 +53,22 @@ pub(super) struct Console<'a, F> {
     pub dirty: bool,
     pub buttons: u8,
     pub edges: u8,
+    pub timing: &'a mut super::timing::Timing,
     pub input: &'a mut Input,
     pub frame: u64,
     pub sampled: bool,
 }
 impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
+    fn charge_cpu(&mut self, cycles: u32) {
+        self.bus.cycles = self.bus.cycles.saturating_add(cycles);
+    }
+    fn draw_due(&mut self) -> bool {
+        self.timing.draw_due()
+    }
     fn sample(&mut self, poll: Poll) {
+        if super::PICO8 {
+            self.timing.poll(poll, &mut self.bus.cycles);
+        }
         // A manual loop needs flip() to poll, but an explicit flip in a
         // callback must not consume the same step's edge a second time.
         if super::PICO8 && (poll == Poll::AfterDraw || (poll == Poll::Flip && self.sampled)) {
@@ -119,6 +129,9 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         self.bus.ram.sample_graphics(name, a, b)
     }
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
+        if super::PICO8 {
+            self.charge_cpu(super::timing::api_cost(name, args));
+        }
         let raw = |i: usize| args.get(i).map_or(0, Value::number);
         let int = |i| raw(i) >> 16;
         let address = || int(0) as u16 as usize;
@@ -149,6 +162,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 } else {
                     self.frame.wrapping_add(2)
                 };
+                let ticks = ticks.wrapping_add(u64::from(self.timing.extra_ticks(self.bus.cycles)));
                 Value::Num(((u128::from(ticks) << 16) / 60) as i32)
             }
             // FAKE-08 casts frameCount to fix32 *before* division. The
