@@ -123,9 +123,17 @@ impl Value {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Poll {
+    Update30,
+    Update60,
+    AfterDraw,
+    Flip,
+}
+
 pub(crate) trait Devices {
     fn call(&mut self, name: &str, args: &[Value]) -> Answer<Vec<Value>>;
-    fn sample(&mut self);
+    fn sample(&mut self, poll: Poll);
     fn random(&mut self, range: i32) -> i32;
     fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32;
 }
@@ -442,7 +450,7 @@ impl Vm {
                     self.bind(names, args)?;
                 }
             }
-            Op::Sample => devices.sample(),
+            Op::Sample(poll) => devices.sample(*poll),
             Op::Yield => return Ok(true),
             _ => unreachable!("handled by the dispatch loop"),
         }
@@ -733,7 +741,7 @@ impl Vm {
                     return self.resume(program, args, results).map(|()| false);
                 }
                 if name.as_str() == "flip" {
-                    devices.sample();
+                    devices.sample(Poll::Flip);
                 }
                 if !self.resumes.is_empty() {
                     self.suspend(args, Some(results))?;

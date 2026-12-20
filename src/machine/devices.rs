@@ -2,7 +2,7 @@
 use super::{SAVE_SIZE, ram::Bus};
 use crate::{
     audio::Audio,
-    runtime::{Devices, Value},
+    runtime::{Devices, Poll, Value},
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,35 @@ pub(super) struct Input {
     pressed: u8,
     duration: [u32; 6],
 }
+impl Input {
+    // BTNP ages once per update, with both registers in 30 Hz units.
+    // Compare against the previous guest sample, not an intervening host step.
+    fn update(&mut self, buttons: u8, poll: Poll, ram: &[u8]) {
+        let scale = if poll == Poll::Update60 { 2 } else { 1 };
+        let delay = match ram[0x5f5c] {
+            0 => 15,
+            n => u32::from(n),
+        } * scale;
+        let rate = match ram[0x5f5d] {
+            0 => 4,
+            n => u32::from(n),
+        } * scale;
+        self.pressed = buttons & !self.held;
+        self.held = buttons;
+        for (i, duration) in self.duration.iter_mut().enumerate() {
+            if buttons & (1 << i) == 0 {
+                *duration = 0;
+                continue;
+            }
+            let age = *duration;
+            *duration = age.saturating_add(1);
+            if ram[0x5f5c] != 255 && age >= delay && (age - delay).is_multiple_of(rate) {
+                self.pressed |= 1 << i;
+            }
+        }
+    }
+}
+
 pub(super) struct Console<'a, F> {
     pub bus: Bus<'a, F>,
     pub audio: &'a mut Audio,
@@ -29,7 +58,12 @@ pub(super) struct Console<'a, F> {
     pub sampled: bool,
 }
 impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
-    fn sample(&mut self) {
+    fn sample(&mut self, poll: Poll) {
+        // A manual loop needs flip() to poll, but an explicit flip in a
+        // callback must not consume the same step's edge a second time.
+        if super::PICO8 && (poll == Poll::AfterDraw || (poll == Poll::Flip && self.sampled)) {
+            return;
+        }
         self.sampled = true;
         if self.input.wait_for_release {
             self.input.wait_for_release = self.buttons & 0x30 != 0;
@@ -37,6 +71,11 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             self.input.pressed = 0;
             self.input.duration.fill(0);
             self.bus.write(0x5f4c, 0);
+            return;
+        }
+        if super::PICO8 {
+            self.input.update(self.buttons, poll, &self.bus.ram.0);
+            self.bus.write(0x5f4c, self.buttons);
             return;
         }
         self.input.pressed = self.edges;

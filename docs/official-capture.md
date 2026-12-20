@@ -64,6 +64,25 @@ This compares video only. `cargo test --test signal_run` exercises reset,
 input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
 tests the comparator. Neither replaces frozen gameplay acceptance.
 
+## Standard gameplay diagnostic (0.2.7)
+
+With `pico8-027` and a matching private font, all 25 standard routes exceeded
+90% matching RGB565 pixels. Across 17,372 observations, 11,841 were identical;
+12 routes matched throughout. These are **video diagnostics**, not audio or
+frame-exact acceptance. The lowest pixel match was Pullfrog (95.10%).
+
+The private run used the standard lock with checksum
+`3a03c9af96d6aa14c005173deabb045f5f49cc4fd631a3ab4f656e319ff24505`.
+It used fresh saves, seed 1, and PNGs rather than the GIF workflow below.
+The compact hook supplied recorded P1 masks and precomputed default `btnp`
+edges at each update (every other input step at 30 Hz), counting explicit
+`flip()` calls as frame boundaries. For carts near the token limit, private
+instrumented copies used Shrinko8 `c5e9977500f611742b933345b8224fb7be2ac382`
+with `--minify-safe-only --no-minify-rename --focus-tokens`. The SDK ran the
+original PNGs. Each observation compared all 128×128 pixels after RGB565
+conversion, with no black remapping. The input hook tests how a game responds
+to those inputs, not the licensed player's physical controller polling.
+
 ## Replay an existing recording
 
 Use your licensed PICO-8 installation and a trusted single-file `.p8.png`

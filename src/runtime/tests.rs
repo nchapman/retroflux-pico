@@ -10,7 +10,7 @@ impl Devices for Output {
         Ok(vec![])
     }
 
-    fn sample(&mut self) {}
+    fn sample(&mut self, _: super::Poll) {}
 
     fn random(&mut self, _: i32) -> i32 {
         unreachable!()

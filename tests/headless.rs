@@ -363,17 +363,82 @@ fn queued_cart_waits_for_action_release_before_forwarding_input() {
     );
 }
 
+#[cfg(feature = "pico8-027")]
 #[test]
-fn held_at_load_is_not_a_new_press_on_resume() {
+fn button_edges_and_repeat_follow_callback_rate_not_draw_polls() {
+    for (callback, stride) in [("_update60", 1), ("_update", 2)] {
+        for (delay, rate) in [(0, 0), (3, 2), (255, 1)] {
+            let source = format!(
+                "poke(0x5f5c,{delay},{rate}) function {callback}() cls(btnp(1) and 8 or 1) end function _draw() end"
+            );
+            let mut host = load(source.as_bytes());
+            host.run_frames(1).unwrap();
+            for age in 0..42 {
+                for _ in 0..stride {
+                    host.input.push([((0, BUTTONS[1]), 1)].into());
+                }
+                host.run_frames(stride).unwrap();
+                let repeat = match delay {
+                    0 => age >= 30 / stride && (age - 30 / stride) % (8 / stride) == 0,
+                    3 => age >= 6 / stride && (age - 6 / stride) % (4 / stride) == 0,
+                    _ => false,
+                };
+                let expected: u16 = if age == 0 || repeat { 0xf809 } else { 0x194a };
+                assert_eq!(
+                    &host.video.last_frame().unwrap().data[..2],
+                    &expected.to_ne_bytes(),
+                    "{callback} delay={delay} age={age}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn explicit_draw_flip_does_not_age_a_button_twice_in_one_step() {
+    for (callback, stride) in [("_update60", 1), ("_update", 2)] {
+        let source = format!(
+            "poke(0x5f5c,2) function {callback}() cls(btnp(1) and 8 or 1) end function _draw() flip() end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(1).unwrap();
+        for age in 0..=4 / stride {
+            let steps = if age == 0 { stride } else { stride + 1 };
+            for _ in 0..steps {
+                host.input.push([((0, BUTTONS[1]), 1)].into());
+            }
+            host.run_frames(steps).unwrap();
+            let ink: u16 = if age == 0 || age == 4 / stride {
+                0xf809
+            } else {
+                0x194a
+            };
+            assert_eq!(
+                &host.video.last_frame().unwrap().data[..2],
+                &ink.to_ne_bytes(),
+                "{callback} age={age}"
+            );
+        }
+    }
+}
+
+#[test]
+fn initial_direction_edge_depends_on_guest_sampling_profile() {
     let mut host =
         load(b"function _update60() if btnp(0) then cls(8) elseif btn(0) then cls(1) end end");
     for _ in 0..2 {
         host.input.push([((0, BUTTONS[0]), 1)].into());
     }
     host.run_frames(2).unwrap();
+    let expected: u16 = if cfg!(feature = "pico8-027") {
+        0xf809
+    } else {
+        0x194a
+    };
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
-        &0x194a_u16.to_ne_bytes()
+        &expected.to_ne_bytes()
     );
 }
 
@@ -387,6 +452,7 @@ fn button_and_fill_glyphs_are_sandbox_constants() {
     );
 }
 
+#[cfg(not(feature = "pico8-027"))]
 #[test]
 fn draw_flip_samples_buttons_again_for_repeat() {
     let mut host = load(b"function _update() if btnp(1) then cls(8) end end function _draw() end");
@@ -396,12 +462,7 @@ fn draw_flip_samples_buttons_again_for_repeat() {
     host.run_frames(16).unwrap();
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
-        &if cfg!(feature = "pico8-027") {
-            0
-        } else {
-            0x21_u16
-        }
-        .to_ne_bytes()
+        &0x21_u16.to_ne_bytes()
     );
     host.run_frames(1).unwrap();
     assert_eq!(

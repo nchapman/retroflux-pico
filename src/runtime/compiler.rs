@@ -1,6 +1,6 @@
 //! Lower guest syntax into immutable instructions. Only program counters and
 //! guest data survive a host call, never a Rust evaluation stack.
-use super::{Name, Value, dispatch::Arithmetic};
+use super::{Name, Poll, Value, dispatch::Arithmetic};
 
 fn names_of(names: &[String]) -> Vec<Name> {
     names.iter().map(|s| Name::from(s.as_str())).collect()
@@ -87,7 +87,7 @@ pub(super) enum Op {
     ForNext(Name, usize),
     IterCall,
     IterNext(Vec<Name>, usize),
-    Sample,
+    Sample(Poll),
     Yield,
 }
 
@@ -390,7 +390,7 @@ impl Compiler<'_> {
         self.emit(Op::Call(Results::Discard));
         // The glue calls flip() after _draw, which polls before yielding.
         if name == "_draw" {
-            self.emit(Op::Sample);
+            self.emit(Op::Sample(Poll::AfterDraw));
         }
         self.patch(skip);
     }
@@ -400,12 +400,12 @@ impl Compiler<'_> {
         let start = self.ops.len();
         self.emit(Op::Load("_update60".into()));
         let slow = self.emit(Op::Branch(0));
-        self.emit(Op::Sample);
+        self.emit(Op::Sample(Poll::Update60));
         self.callback("_update60");
         let draw = self.emit(Op::Jump(0, 0));
         self.patch(slow);
         self.emit(Op::Yield);
-        self.emit(Op::Sample);
+        self.emit(Op::Sample(Poll::Update30));
         self.callback("_update");
         self.patch(draw);
         self.callback("_draw");
