@@ -1,8 +1,9 @@
 use super::super::fixed;
 use super::Ram;
+use crate::machine::PICO8;
 
 #[test]
-fn spans_crossing_zero_width_clip_clamp_to_lower_edge() {
+fn zero_width_clip_respects_profile_span_rules() {
     let mut ram = Ram::new(&[]);
     let mut bus = ram.bus(|_, _, _| {});
     bus.graphics("clip", &[fixed(3), 0, 0, fixed(4)]).unwrap();
@@ -10,35 +11,45 @@ fn spans_crossing_zero_width_clip_clamp_to_lower_edge() {
         .unwrap();
     bus.graphics("pset", &[fixed(3), fixed(2), fixed(7)])
         .unwrap();
-    assert_eq!(ram.nibble(ram.screen(), 3, 2), Some(13));
+    assert_eq!(
+        ram.nibble(ram.screen(), 3, 2),
+        Some(if PICO8 { 0 } else { 13 })
+    );
     assert_eq!(ram.nibble(ram.screen(), 3, 4), Some(0));
 }
 
 #[test]
-fn fractional_endpoints_truncate_before_line_clipping_and_continuation() {
+fn fractional_endpoints_convert_before_line_clipping_and_continuation() {
     let mut ram = Ram::new(&[]);
     ram.bus(|_, _, _| {})
         .graphics("line", &[-0x4000, fixed(8), -0x18000, fixed(9), fixed(6)])
         .unwrap();
-    assert_eq!(ram.nibble(ram.screen(), 0, 8), Some(6));
-    assert_eq!(ram.word(0x5f3c), -1);
+    assert_eq!(
+        ram.nibble(ram.screen(), 0, 8),
+        Some(if PICO8 { 0 } else { 6 })
+    );
+    assert_eq!(ram.word(0x5f3c), if PICO8 { -2 } else { -1 });
 }
 
 #[test]
-fn fractional_shape_arguments_truncate_toward_zero() {
+fn fractional_shape_coordinates_floor_only_on_pico8() {
     for name in ["rect", "rectfill", "circ", "circfill"] {
         let mut ram = Ram::new(&[]);
         let mut bus = ram.bus(|_, _, _| {});
-        // A negative fractional color also converts to zero. Draw over white.
+        // The FAKE-08 conversion puts the shape at (0,0); 0.2.7 keeps it offscreen.
         bus.graphics("cls", &[fixed(7)]).unwrap();
         let argc = if name.starts_with("rect") { 5 } else { 4 };
         bus.graphics(name, &[-0x8000; 5][..argc]).unwrap();
-        assert_eq!(ram.nibble(ram.screen(), 0, 0), Some(0), "{name}");
+        assert_eq!(
+            ram.nibble(ram.screen(), 0, 0),
+            Some(if PICO8 { 7 } else { 0 }),
+            "{name}"
+        );
     }
 }
 
 #[test]
-fn axis_spans_touching_exclusive_end_clamp_to_last_pixel() {
+fn axis_spans_at_the_exclusive_end_clamp_only_on_fake08() {
     for (name, args, pixel) in [
         ("line", [10, 3, 8, 3], (7, 3)),
         ("line", [4, 8, 4, 10], (4, 7)),
@@ -52,7 +63,7 @@ fn axis_spans_touching_exclusive_end_clamp_to_last_pixel() {
         bus.graphics(name, &args.map(fixed)).unwrap();
         assert_eq!(
             ram.nibble(ram.screen(), pixel.0, pixel.1),
-            Some(6),
+            Some(if PICO8 { 0 } else { 6 }),
             "{name}"
         );
     }

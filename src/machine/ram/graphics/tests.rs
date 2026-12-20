@@ -10,6 +10,57 @@ fn call(ram: &mut Ram, name: &str, args: &[i32]) -> Vec<i32> {
         .collect()
 }
 
+#[cfg(feature = "pico8-027")]
+mod official {
+    use super::*;
+
+    #[test]
+    fn display_zero_is_black_including_remapped_inks() {
+        let mut r = Ram::new(&[]);
+        call(&mut r, "pset", &[1, 0, 8]);
+        call(&mut r, "pal", &[8, 0, 1]);
+        assert_eq!(&r.pixels()[0][..2], &[0, 0]);
+    }
+
+    #[test]
+    fn line_floors_fractional_endpoints_and_rejects_the_far_edge() {
+        let mut r = Ram::new(&[]);
+        call(&mut r, "camera", &[-10, -10]);
+        r.bus(|_, _, _| {})
+            .graphics("line", &[-49152, 32768, fixed(4), fixed(2), fixed(7)])
+            .unwrap();
+        assert_eq!(call(&mut r, "pget", &[-1, 0]), [7]);
+        call(&mut r, "camera", &[]);
+        call(&mut r, "line", &[128, 20, 132, 20, 5]);
+        assert_eq!(call(&mut r, "pget", &[127, 20]), [0]);
+    }
+
+    #[test]
+    fn line_rounds_fixed_point_half_steps_from_the_upper_endpoint() {
+        let mut r = Ram::new(&[]);
+        for (n, d, mid) in [(4, 1, 11), (4, -1, 10), (6, 1, 10), (6, -1, 9)] {
+            for ends in [[10, 10, 10 + n, 10 + d, 7], [10 + n, 10 + d, 10, 10, 7]] {
+                call(&mut r, "cls", &[]);
+                call(&mut r, "line", &ends);
+                assert_eq!(call(&mut r, "pget", &[10 + n / 2, mid]), [7], "{ends:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn stretch_samples_pixel_centers_with_a_truncated_step() {
+        let mut r = Ram::new(&[]);
+        for i in 0..8 {
+            call(&mut r, "sset", &[i, 0, i + 1]);
+        }
+        for (flip, expected) in [(0, [2, 4, 7]), (1, [7, 5, 2])] {
+            call(&mut r, "sspr", &[0, 0, 8, 1, 0, 0, 3, 1, flip, 0]);
+            let row: [i32; 3] = std::array::from_fn(|x| call(&mut r, "pget", &[x as i32, 0])[0]);
+            assert_eq!(row, expected);
+        }
+    }
+}
+
 #[test]
 fn clip_truncates_negative_subpixel_origins_before_adding_extents() {
     let mut ram = Ram::new(&[]);

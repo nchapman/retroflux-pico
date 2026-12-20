@@ -136,6 +136,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--binary', type=Path, default=DEFAULT, help='trusted PICO-8 executable')
     mode.add_argument('--reference', type=Path, help='reuse a previous capture offline')
+    parser.add_argument('--pico8-027', action='store_true', help='build the PICO-8 0.2.7 profile')
     args = parser.parse_args()
     os.umask(0o077)
     source = CART.read_bytes() + HOOK
@@ -147,8 +148,10 @@ def main():
     if (meta['source'] != hashlib.sha256(source).hexdigest() or
             meta['frames'] != hashlib.sha256(rgb).hexdigest()):
         raise ValueError('stale source or damaged capture; capture a fresh reference')
-    native = subprocess.check_output(['cargo', 'run', '--release', '--locked', '--example',
-                                      'signal_run'], cwd=ROOT, timeout=600)
+    command = ['cargo', 'run', '--release', '--locked', '--example', 'signal_run']
+    if args.pico8_027:
+        command.extend(['--features', 'pico8-027'])
+    native = subprocess.check_output(command, cwd=ROOT, timeout=600)
     errors, values = compare(rgb, native)
     print(f'{DRAWS} samples over {SAMPLES[-1]} draws (official -> native RGB565)')
     print('Exact at all samples:', ', '.join(p for p in PAGES if p not in errors) or 'none')

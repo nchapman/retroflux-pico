@@ -65,6 +65,9 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         }
     }
     fn random(&mut self, range: i32) -> i32 {
+        if super::PICO8 && range == 0 {
+            return 0;
+        }
         let a = self.read(0x5f44, 4) as u32;
         let b = (self.read(0x5f48, 4) as u32)
             .rotate_left(16)
@@ -99,6 +102,16 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                     Value::Bool(int(1) == 0 && addr < 6 && mask & (1 << addr) != 0)
                 }
             }
+            // PICO-8 0.2.7 -x starts at tick 2 and advances before the
+            // first callback. The first update60 shares the init host step.
+            "time" | "t" if super::PICO8 => {
+                let ticks = if self.frame == 1 && !self.sampled {
+                    2
+                } else {
+                    self.frame.wrapping_add(2)
+                };
+                Value::Num(((u128::from(ticks) << 16) / 60) as i32)
+            }
             // FAKE-08 casts frameCount to fix32 *before* division. The
             // signed frame counter wrapping at 32768 is guest-visible.
             "time" | "t" => Value::Num(
@@ -112,7 +125,8 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 self.write(0x5f44, 4, seed);
                 self.write(0x5f48, 4, seed ^ 0xbead29bau32 as i32);
                 for _ in 0..32 {
-                    self.random(0);
+                    // Seed warm-up must advance even when rnd(0) would not.
+                    self.random(1);
                 }
                 return Ok(vec![]);
             }

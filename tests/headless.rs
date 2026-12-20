@@ -10,6 +10,37 @@ fn load(source: &[u8]) -> TestHost<Core> {
 
 const DRAW: &[u8] = b"function _init() cls(8) end function _draw() pset(1,0,7) end";
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_zero_range_preserves_the_first_seeded_draw() {
+    let mut host = load(b"srand(1) if rnd(0)==0 and rnd(8)==0x0007.14b7 then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_clock_distinguishes_startup_and_both_callback_rates() {
+    for (callback, first, second) in [
+        ("_update60", "0x0.0ccc", "0x0.1111"),
+        ("_update", "0x0.1111", "0x0.1999"),
+    ] {
+        let source = format!(
+            "local boot=t() local prev function {callback}() if boot==0x0.0888 and prev=={first} and t()=={second} then cls(8) end prev=t() end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(5).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes(),
+            "{callback}"
+        );
+    }
+}
+
 #[test]
 fn reset_reinstalls_the_same_cart_and_cold_phase() {
     let mut host = load(DRAW);
@@ -360,7 +391,12 @@ fn draw_flip_samples_buttons_again_for_repeat() {
     host.run_frames(16).unwrap();
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
-        &0x21_u16.to_ne_bytes()
+        &if cfg!(feature = "pico8-027") {
+            0
+        } else {
+            0x21_u16
+        }
+        .to_ne_bytes()
     );
     host.run_frames(1).unwrap();
     assert_eq!(

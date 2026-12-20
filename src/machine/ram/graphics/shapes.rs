@@ -6,6 +6,9 @@ mod tests;
 // FAKE-08 rejects axis spans strictly beyond the clip end, then clamps
 // both endpoints. A span starting exactly at the end paints one pixel.
 fn span(start: i32, end: i32, lo: i32, hi: i32) -> std::ops::Range<i32> {
+    if crate::machine::PICO8 {
+        return start.max(lo)..(end + 1).min(hi);
+    }
     // Upstream clamps to the high bound first, then the low one.
     if lo == hi && start <= hi && end >= lo {
         lo..lo + 1
@@ -13,6 +16,16 @@ fn span(start: i32, end: i32, lo: i32, hi: i32) -> std::ops::Range<i32> {
         hi - 1..hi
     } else {
         start.max(lo)..(end + 1).min(hi)
+    }
+}
+
+impl Args<'_> {
+    fn shape_coord(&self, index: usize) -> i32 {
+        if crate::machine::PICO8 {
+            self.int(index)
+        } else {
+            self.trunc(index)
+        }
     }
 }
 
@@ -80,6 +93,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     }
 
     pub(super) fn line(&mut self, a: &Args<'_>) {
+        let coord = |i| a.shape_coord(i);
         let (x0, y0, x1, y1, pen) = match a.0.len() {
             0 | 1 => {
                 self.choose_pen(a, 0);
@@ -91,15 +105,15 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             2 | 3 => (
                 i32::from(self.ram.word(0x5f3c)),
                 i32::from(self.ram.word(0x5f3e)),
-                a.trunc(0),
-                a.trunc(1),
+                coord(0),
+                coord(1),
                 self.choose_pen(a, 2),
             ),
             _ => (
-                a.trunc(0),
-                a.trunc(1),
-                a.trunc(2),
-                a.trunc(3),
+                coord(0),
+                coord(1),
+                coord(2),
+                coord(3),
                 self.choose_pen(a, 4),
             ),
         };
@@ -117,6 +131,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             self.horizontal_span(span(x0.min(x1), x0.max(x1), l, r), y0, pen);
             return;
         }
+        // In 0.2.7 diagonal lines walk from the upper endpoint using a
+        // truncated 16.16 slope. Keep that phase even when clipped.
+        let (x0, y0, x1, y1) = if crate::machine::PICO8 && y1 < y0 {
+            (x1, y1, x0, y0)
+        } else {
+            (x0, y0, x1, y1)
+        };
         // Evaluate Bresenham's minor coordinate directly. Clipping the major
         // axis first keeps long off-screen segments cheap without moving ties.
         let steep = (y1 - y0).abs() > (x1 - x0).abs();
@@ -126,10 +147,15 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             (x0, x1, y0, y1 - y0, l, r)
         };
         let length = i64::from((end - start).abs());
+        let slope = (i64::from(delta) << 16) / length;
         for major in lo.max(start.min(end))..hi.min(start.max(end) + 1) {
             let distance = i64::from((major - start).abs());
-            let offset = (distance * i64::from(delta.abs()) + length / 2) / length;
-            let v = minor + delta.signum() * offset as i32;
+            let v = if crate::machine::PICO8 {
+                minor + ((distance * slope + 0x8000) >> 16) as i32
+            } else {
+                let offset = (distance * i64::from(delta.abs()) + length / 2) / length;
+                minor + delta.signum() * offset as i32
+            };
             let (x, y) = if steep { (v, major) } else { (major, v) };
             self.pixel(x as i16, y as i16, pen);
         }
@@ -141,10 +167,10 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let pen = self.choose_pen(a, 4);
         let [l, t, r, b] = self.ram.viewport();
-        let x0 = a.trunc(0).min(a.trunc(2));
-        let x1 = a.trunc(0).max(a.trunc(2));
-        let y0 = a.trunc(1).min(a.trunc(3));
-        let y1 = a.trunc(1).max(a.trunc(3));
+        let x0 = a.shape_coord(0).min(a.shape_coord(2));
+        let x1 = a.shape_coord(0).max(a.shape_coord(2));
+        let y0 = a.shape_coord(1).min(a.shape_coord(3));
+        let y1 = a.shape_coord(1).max(a.shape_coord(3));
         let columns = span(x0, x1, l, r);
         if filled {
             for y in y0.max(t)..b.min(y1 + 1) {
@@ -168,9 +194,9 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let pen = self.choose_pen(a, 3);
         let (cx, cy, radius) = (
-            a.trunc(0),
-            a.trunc(1),
-            if a.0.len() > 2 { a.trunc(2) } else { 4 },
+            a.shape_coord(0),
+            a.shape_coord(1),
+            if a.0.len() > 2 { a.shape_coord(2) } else { 4 },
         );
         let [l, t, r, b] = self.ram.viewport();
         if l > r || t >= b {

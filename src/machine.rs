@@ -15,7 +15,9 @@ use std::cell::OnceCell;
 pub(crate) const SIZE: usize = 128;
 pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const SAVE_SIZE: usize = 32 + 256;
-const VERSION: &[u8] = b"P8\0\x02";
+// The profiles share the same machine but differ in guest-visible behavior.
+const PICO8: bool = cfg!(feature = "pico8-027");
+const VERSION: &[u8] = if PICO8 { b"P827" } else { b"P8\0\x02" };
 const RAM_END: usize = 36 + 65536;
 
 #[derive(Serialize, Deserialize, Default)]

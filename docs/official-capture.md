@@ -51,6 +51,15 @@ Regions locate differences, not necessarily their cause. Exit codes: 0 exact, 1 
 replay error. FAKE-08 compatibility differences are expected. Refresh the
 baseline for a different player version or after editing the cart or hook.
 
+Add `--pico8-027` to either command to test the experimental 0.2.7 profile.
+It selects Cargo feature `pico8-027` (also available on the libretro export)
+for black, shape coordinates and clipping, line rounding, stretched sprite
+sampling, `rnd(0)` and the `-x` callback clock. Save states are profile-specific.
+The default remains FAKE-08; build without the feature for frozen acceptance.
+The feature does not provide a font. With a matching private font, all 264
+Signal Run samples matched 0.2.7 at RGB565; with the FAKE-08 comparison font,
+264 pixels differed on the font page. This does not establish full game parity.
+
 This compares video only. `cargo test --test signal_run` exercises reset,
 input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
 tests the comparator. Neither replaces frozen gameplay acceptance.

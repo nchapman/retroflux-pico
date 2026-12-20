@@ -346,6 +346,12 @@ fn sampler(origin: i32, extent: i32, dest: i32, flip: bool) -> impl Fn(i32) -> i
     let stride = size / i64::from(dest.abs());
     let reverse = flip ^ (dest < 0);
     move |n| {
+        // 0.2.7 samples the center of the destination pixel, using the
+        // same truncated stride for the half-step and the full steps.
+        if crate::machine::PICO8 {
+            let sample = ((i64::from(n) * stride + stride / 2) >> 16) as i32;
+            return origin + if reverse { extent - 1 - sample } else { sample };
+        }
         let pos = if reverse {
             size - i64::from(n + 1) * stride
         } else {

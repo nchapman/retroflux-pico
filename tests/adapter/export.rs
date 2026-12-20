@@ -91,6 +91,7 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
             "--target-dir",
         ])
         .arg(&target)
+        .args(cfg!(feature = "pico8-027").then_some("--features=pico8-027"))
         .status()?;
     assert!(status.success(), "failed to build workspace export");
     let library = target

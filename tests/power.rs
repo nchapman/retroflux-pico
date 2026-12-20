@@ -9,8 +9,13 @@ fn cartridge_load_then_init_then_first_thirty_hz_draw() {
     let png = support::cart(b"function _init() cls(8) end function _draw() pset(1,0,7) end");
     let mut host = TestHost::<Core>::load(Content::Bytes(&png)).unwrap();
     assert_eq!(host.session().av_info().geometry.aspect_ratio, Some(1.0));
+    let black = if cfg!(feature = "pico8-027") {
+        0
+    } else {
+        0x21u16
+    };
     for (left, right, audio) in [
-        (0x21u16, 0x21u16, 735),
+        (black, black, 735),
         (0xf809, 0xf809, 735),
         (0xf809, 0xff9d, 1470),
     ] {
