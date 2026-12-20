@@ -171,7 +171,12 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 crate::fixed::binary("/", (self.frame as i32) << 16, 60 << 16).unwrap_or(0),
             ),
             "srand" => {
-                let seed = match raw(0) {
+                let bits = if super::PICO8 {
+                    raw(0) & i32::MAX
+                } else {
+                    raw(0)
+                };
+                let seed = match bits {
                     0 => 0xdeadbeefu32 as i32,
                     n => n,
                 };

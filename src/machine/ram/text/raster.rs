@@ -121,7 +121,18 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         let stripe_x = if crate::machine::PICO8 { sx - 1 } else { 0 };
         let end_x = right.min(x + glyph.width * sx);
         let end_y = bottom.min(y + glyph.height.min(8) * sy);
-        if end_x <= left.max(x) || end_y <= top.max(y) {
+        let hidden = end_x <= left.max(x) || end_y <= top.max(y);
+        if crate::machine::PICO8 {
+            // stat(1) deltas after parsing: ~34 cycles for an ordinary
+            // glyph, 140 at double width and height, 2 fully offscreen.
+            let units = if hidden {
+                2
+            } else {
+                ((glyph.width + 1) * (glyph.height + 2) * sx * sy) & !1
+            };
+            self.cycles = self.cycles.saturating_add(units as u32);
+        }
+        if hidden {
             return;
         }
         // Glyphs bypass fill patterns, transparency and the shape bitmask.

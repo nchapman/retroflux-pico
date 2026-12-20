@@ -48,6 +48,25 @@ class CaptureTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('TEST_PICO8') == '1', 'requires a trusted local PICO-8')
 class NativeTests(unittest.TestCase):
+    def test_disabling_repeats_keeps_new_presses_but_not_default_repeat_edges(self):
+        source = b'''pico-8 cartridge // http://www.pico-8.com
+version 42
+__lua__
+function _init() poke(0x5f5c,255) end
+function _update60() if btnp(5) then printh('press') end end
+function _draw() cls(3) end
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'home').mkdir()
+            (work / 'out').mkdir()
+            # Hold through the default 30-tick repeat, release, then press again.
+            data = instrument(source, b'20' * 32 + b'0020')
+            (work / 'probe.p8').write_bytes(data)
+            lines = run(DEFAULT, work, 'probe.p8', 5)
+            self.assertIn(b'retroflux:complete:1', lines)
+            self.assertEqual(lines.count(b'press'), 2)
+
     def test_callback_installed_by_init_samples_odd_steps(self):
         source = b'''pico-8 cartridge // http://www.pico-8.com
 version 42

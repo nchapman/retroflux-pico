@@ -43,6 +43,17 @@ fn official_clock_distinguishes_startup_and_both_callback_rates() {
 
 #[cfg(feature = "pico8-027")]
 #[test]
+fn random_seeds_ignore_the_sign_bit_before_zero_substitution() {
+    let mut host=load(b"srand(-101) a=rnd() srand(-0.5) b=rnd() srand(0x8000) if a==0x0.7416 and b==0x0.8358 and rnd()==0x0.8474 then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
 fn table_random_uses_eight_fractional_bits() {
     let mut host=load(b"srand(1) local a={1,2,3,4,5,6,7,8,9,10,11,12,13} if rnd(a)==4 and rnd(a)==8 and rnd(a)==2 then cls(8) end");
     host.run_frames(2).unwrap();
@@ -478,6 +489,57 @@ fn first_draw_shares_the_initial_thirtieth_with_boot_work() {
             first == host.video.last_frame().unwrap().data[..2],
             skips,
             "{sprites}"
+        );
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn explicit_flip_moves_the_overrun_check_to_the_first_flip() {
+    // At 60 Hz 84 clears cost ~1.23 frames. Only work before the
+    // first flip starts recovery; the final draw can extend it.
+    for (before, after, skips) in [(0, 84, 0), (84, 0, 1), (84, 84, 2)] {
+        let source = format!(
+            "n=0 function _update60() n+=1 if n==4 then for i=1,{before} do cls() end flip() for i=1,{after} do cls() end end end function _draw() cls(n) end"
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(5).unwrap();
+        let state = host.capture_state().unwrap();
+        for replay in [false, true] {
+            if replay {
+                host.restore_state(&state).unwrap();
+            }
+            let mut prev = vec![];
+            for n in 4..=9 {
+                host.run_frames(1).unwrap();
+                let pixel = &host.video.last_frame().unwrap().data[..2];
+                assert_eq!(
+                    pixel == prev,
+                    (n == 5 && skips >= 1) || (n == 7 && skips == 2),
+                    "{before}/{after} update {n}"
+                );
+                prev = pixel.to_vec();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn print_work_depends_on_glyph_scale_and_visibility() {
+    // Official -x stat(1): ~0.40 ordinary, ~1.16 scaled, ~0.17 offscreen.
+    for (prefix, x, skips) in [("", 0, false), ("\\^p", 0, true), ("\\^p", -64, false)] {
+        let source = format!(
+            r#"n=0 function _update60() n+=1 end function _draw() if n==2 then for i=1,200 do print("{prefix}hello",{x},0,7) end end cls(n) end"#
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(3).unwrap();
+        let previous = host.video.last_frame().unwrap().data[..2].to_vec();
+        host.run_frames(1).unwrap();
+        assert_eq!(
+            previous == host.video.last_frame().unwrap().data[..2],
+            skips,
+            "{prefix} at {x}"
         );
     }
 }

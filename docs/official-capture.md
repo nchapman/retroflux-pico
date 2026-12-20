@@ -71,16 +71,14 @@ tests the comparator. Neither replaces frozen gameplay acceptance.
 ## Standard gameplay diagnostic (0.2.7)
 
 With `pico8-027` and a matching private font, all 25 standard routes exceeded
-99% matching RGB565 pixels. Across 17,372 observations, 15,752 were identical;
-21 routes matched throughout. These are **video diagnostics**, not audio or
-frame-exact acceptance. Four routes still differed:
+99% matching RGB565 pixels. Across 17,372 observations, 16,294 were identical;
+23 routes matched throughout. These are **video diagnostics**, not audio or
+frame-exact acceptance. Two routes still differed:
 
 | Route | Matching pixels | First differing observation (1-based) |
 | --- | ---: | ---: |
-| Birds with Guns | 99.29157% | 1 |
-| Dusk Child | 99.96737% | 35 |
-| Nanoman | 99.99941% | 549 |
-| To a Starling | 99.39606% | 156 |
+| Birds with Guns | 99.89439% | 1 |
+| To a Starling | 99.39621% | 175 |
 
 The private run used the standard lock with checksum
 `3a03c9af96d6aa14c005173deabb045f5f49cc4fd631a3ab4f656e319ff24505`.
@@ -93,6 +91,22 @@ with `--minify-safe-only --no-minify-rename --focus-tokens`. The SDK ran the
 original PNGs. Each observation compared all 128×128 pixels after RGB565
 conversion, with no black remapping. The input hook tests how a game responds
 to those inputs, not the licensed player's physical controller polling.
+
+### Checking the remaining differences
+
+These checks used separate output directories, not replacement baselines:
+
+- **To a Starling** disables repeats with `poke(0x5f5c,255)`. The compact
+  hook injected a repeat at observation 175 anyway. Replaying with only
+  new presses when the register was 255 matched the SDK on all 960
+  observations. The GIF wrapper below already reads the repeat registers.
+- **Birds with Guns** differed from the SDK on observation 1 and 313–603.
+  An unchanged official replay also differed from the original capture on
+  313–603. Across fresh launches, `pairs()` enumerated the weapon table in
+  different orders despite `srand(1)`, changing which weapon was drawn.
+  First-update mouse coordinates after enabling mouse input also varied;
+  the recording contains no mouse samples. Neither the table order nor a
+  specific offscreen mouse position is guaranteed by the recorded inputs.
 
 ## Replay an existing recording
 
