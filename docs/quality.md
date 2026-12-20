@@ -106,6 +106,6 @@ comparisons, keep captures private, and treat work counts as leads, not time.
   aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
 - The native benchmark uses a generated draw callback. For gameplay, add
-  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/native-workloads.md).
+  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Use `bench:suite` on frozen,
   verified routes for gameplay timing. Never commit workload JSON.

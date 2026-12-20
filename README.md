@@ -6,7 +6,7 @@ Work in progress: a Rust port of [FAKE-08](NOTICE-FAKE-08). The core loads
 reads digital P1 input, draws into memory-mapped video RAM and synthesizes
 music and sound effects. `src/machine.rs` owns the VM and devices;
 `src/lib.rs` adapts them to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/CORE_SDK.md),
 and `libretro/` exports the same machine.
 
 The dialect and console API are incomplete. Unsupported calls can stop a

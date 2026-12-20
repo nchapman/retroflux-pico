@@ -77,7 +77,7 @@ before expanding to 25 distinct games. Reference success is not candidate parity
 
 ## Offline handoff
 
-Use the [project workflow](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/projects.md)
+Use the [project workflow](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/projects.md)
 to install approved plans and SHA-256 manifests under `acceptance/` and
 private locks, recordings and cartridge links in `.retroflux/gameplay/standard/`.
 The installed `standard` suite contains 25 distinct games and 23,728 steps.
