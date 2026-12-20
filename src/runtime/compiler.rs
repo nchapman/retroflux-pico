@@ -2,7 +2,24 @@
 //! guest data survive a host call, never a Rust evaluation stack.
 use super::Value;
 use crate::syntax::{self, Expr, Stmt};
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
+
+/// A hint into the ordered field vector, not a guest handle. A hit must
+/// compare the key again after deletion, reset or restoring an older state.
+#[derive(Debug)]
+pub(super) struct Global {
+    pub key: Value,
+    pub slot: Cell<usize>,
+}
+
+impl Global {
+    fn new(name: &str) -> Self {
+        Self {
+            key: Value::name(name),
+            slot: Cell::new(usize::MAX),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Results {
@@ -16,6 +33,10 @@ pub(super) enum Results {
 pub(super) enum Op {
     Push(Value),
     Load(String),
+    LoadLocal(usize),
+    StoreLocal(usize),
+    LoadGlobal(Global),
+    StoreGlobal(Global),
     Closure(usize),
     Vararg(Results),
     Enter,
@@ -24,6 +45,7 @@ pub(super) enum Op {
     Bind(Vec<String>),
     Assign(Vec<Option<String>>),
     Index(Option<String>),
+    ReadField(Global, bool),
     ReadTarget,
     Method(String),
     New,
@@ -45,6 +67,7 @@ pub(super) enum Op {
 #[derive(Default)]
 pub(super) struct Function {
     pub params: Vec<String>,
+    has_goto: bool,
     pub ops: Vec<Op>,
 }
 pub(crate) struct Program(pub(super) Vec<Function>);
@@ -80,6 +103,7 @@ impl Program {
         chunk.extend(syntax::parse(source)?);
         let mut program = Self(Vec::new());
         program.function(&[], &chunk)?;
+        specialize(&mut program.0, 0, &mut vec![]);
         Ok(program)
     }
 
@@ -112,10 +136,87 @@ impl Program {
         }
         c.program.0[index] = Function {
             params: params.to_vec(),
+            has_goto: !c.gotos.is_empty(),
             ops: c.ops,
         };
         Ok(index)
     }
+}
+
+// A closure inherits just the bindings live at its definition. Keep the
+// original code layout (including loop exit cleanup) for saved PCs. A
+// backward goto can re-execute a binding, so keep dynamic resolution there.
+fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<String>) {
+    let Some((f, children)) = functions.split_first_mut() else {
+        return;
+    };
+    if f.has_goto {
+        return;
+    }
+    let outer = locals.len();
+    locals.extend(f.params.iter().cloned());
+    let mut scopes = vec![];
+    let mut exits = vec![];
+    for pc in 0..f.ops.len() {
+        if exits.last() == Some(&pc) {
+            // This Leave handles the loop's unbound exit path. The body
+            // Leave already removed the same scope in this linear walk.
+            exits.pop();
+            continue;
+        }
+        // Preserve the dynamic resolver's walk limit on oversized scopes.
+        if locals.len() >= 1024 && matches!(f.ops[pc], Op::Load(_) | Op::Assign(_) | Op::Index(_)) {
+            continue;
+        }
+        let offset = |name: &str| locals.iter().rev().position(|n| n == name);
+        match &f.ops[pc] {
+            Op::Closure(id) => specialize(&mut children[*id - base - 1..], *id, locals),
+            Op::Enter => scopes.push(locals.len()),
+            Op::Leave => locals.truncate(scopes.pop().expect("balanced lexical scope")),
+            Op::Bind(names) => locals.extend(names.iter().cloned()),
+            Op::IterNext(names, end) => {
+                locals.extend(names.iter().cloned());
+                exits.push(*end);
+            }
+            Op::ForNext(name, end) => {
+                locals.push(name.clone());
+                exits.push(*end);
+            }
+            Op::Load(name) => {
+                if let Some(depth) = offset(name) {
+                    f.ops[pc] = Op::LoadLocal(depth);
+                } else if offset("_ENV").is_none() {
+                    f.ops[pc] = Op::LoadGlobal(Global::new(name));
+                }
+            }
+            Op::Assign(targets) => {
+                if let [Some(name)] = targets.as_slice() {
+                    if let Some(depth) = offset(name) {
+                        f.ops[pc] = Op::StoreLocal(depth);
+                    } else if offset("_ENV").is_none() {
+                        f.ops[pc] = Op::StoreGlobal(Global::new(name));
+                    }
+                }
+            }
+            Op::Index(name) => {
+                let fallback = name.as_ref().is_some_and(|n| offset(n).is_some());
+                if let Op::Push(Value::Bytes(key)) = &f.ops[pc - 1] {
+                    f.ops[pc - 1] = Op::ReadField(
+                        Global {
+                            key: Value::Bytes(key.clone()),
+                            slot: Cell::new(usize::MAX),
+                        },
+                        fallback,
+                    );
+                }
+                if !fallback {
+                    f.ops[pc] = Op::Index(None);
+                }
+            }
+            _ => (),
+        }
+    }
+    locals.truncate(outer);
 }
 
 struct Compiler<'a> {

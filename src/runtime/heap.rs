@@ -1,6 +1,7 @@
 //! Stable handles keep closures and cyclic tables intact across snapshots.
-use super::{Answer, Frame, Id, Thread, Value, Vm};
+use super::{Answer, Frame, Id, Thread, Value, Vm, compiler::Global};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Object {
@@ -14,6 +15,10 @@ pub(super) enum Object {
 pub(super) struct Table {
     array: Vec<Value>,
     fields: Vec<(Value, Value)>,
+    // Keep iteration and snapshot order independent of the lookup index.
+    // Store positions, not cloned keys or references into a movable Vec.
+    #[serde(skip)]
+    sorted: OnceCell<Vec<usize>>,
     meta: Option<Id>,
 }
 impl Object {
@@ -28,11 +33,58 @@ fn array_index(k: &Value) -> Option<usize> {
     }
 }
 impl Table {
+    fn position(&self, key: &Value) -> Option<usize> {
+        if self.fields.len() < 24 {
+            return self.fields.iter().position(|(k, _)| k == key);
+        }
+        let sorted = self.sorted.get_or_init(|| {
+            let mut order: Vec<_> = (0..self.fields.len()).collect();
+            order.sort_unstable_by(|&a, &b| self.fields[a].0.cmp(&self.fields[b].0));
+            order
+        });
+        let pos = sorted
+            .binary_search_by(|&i| self.fields[i].0.cmp(key))
+            .ok()?;
+        Some(sorted[pos])
+    }
+
+    fn insert(&mut self, key: Value, value: Value) {
+        if let Some(sorted) = self.sorted.get_mut() {
+            let at = sorted.partition_point(|&i| self.fields[i].0 < key);
+            sorted.insert(at, self.fields.len());
+        }
+        self.fields.push((key, value));
+    }
+
+    fn replace(&mut self, i: usize, value: Value) {
+        if value == Value::Nil {
+            self.sorted.take();
+            self.fields.remove(i);
+        } else {
+            self.fields[i].1 = value;
+        }
+    }
+
+    #[inline]
+    fn global_slot(&self, global: &Global) -> Option<usize> {
+        let slot = global.slot.get();
+        if self
+            .fields
+            .get(slot)
+            .is_some_and(|(key, _)| *key == global.key)
+        {
+            return Some(slot);
+        }
+        let found = self.position(&global.key)?;
+        global.slot.set(found);
+        Some(found)
+    }
+
     fn get(&self, key: &Value) -> Option<&Value> {
         if let Some(i) = array_index(key) {
             return self.array.get(i).filter(|v| **v != Value::Nil);
         }
-        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.position(key).map(|i| &self.fields[i].1)
     }
     fn put(&mut self, key: Value, value: Value) {
         if let Some(i) = array_index(&key) {
@@ -46,14 +98,10 @@ impl Table {
             while self.array.last() == Some(&Value::Nil) {
                 self.array.pop();
             }
-        } else if let Some(i) = self.fields.iter().position(|(k, _)| *k == key) {
-            if value == Value::Nil {
-                self.fields.remove(i);
-            } else {
-                self.fields[i].1 = value;
-            }
+        } else if let Some(i) = self.position(&key) {
+            self.replace(i, value);
         } else if value != Value::Nil {
-            self.fields.push((key, value));
+            self.insert(key, value);
         }
     }
     pub fn next(&self, key: &Value) -> Vec<Value> {
@@ -72,10 +120,7 @@ impl Table {
         let field = if first.is_some() {
             0
         } else {
-            self.fields
-                .iter()
-                .position(|(k, _)| k == key)
-                .map_or(self.fields.len(), |i| i + 1)
+            self.position(key).map_or(self.fields.len(), |i| i + 1)
         };
         self.fields
             .get(field)
@@ -198,8 +243,10 @@ impl Vm {
         let mut object = t.clone();
         for _ in 0..64 {
             let Value::Table(id) = object else { break };
-            if self.data(id)?.get(&k).is_some() {
-                break;
+            if let Some(v) = self.data(id)?.get(&k) {
+                let v = v.clone();
+                self.frame()?.accept_index(method, v);
+                return Ok(());
             }
             match self.meta(id, "__index")? {
                 Value::Function(f) => return self.invoke(program, f, vec![object, k], results),
@@ -212,7 +259,7 @@ impl Vm {
         } else {
             self.lookup(&t, &k)?
         };
-        self.frame()?.accept(results, vec![v]);
+        self.frame()?.accept_index(method, v);
         Ok(())
     }
     pub(super) fn operator(&self, op: &str, a: &Value, b: &Value) -> Answer<Option<Id>> {
@@ -253,16 +300,16 @@ impl Vm {
         table.put(k, v);
         Ok(())
     }
+    pub(super) fn bind_one(&mut self, name: &str, value: Value) -> Answer<()> {
+        let parent = self.frame()?.env;
+        let id = self.alloc(Object::Local(name.to_owned(), value, parent))?;
+        self.frame()?.env = Some(id);
+        Ok(())
+    }
     pub(super) fn bind(&mut self, names: &[String], values: Vec<Value>) -> Answer<()> {
         let mut values = values.into_iter();
         for name in names {
-            let parent = self.frame()?.env;
-            let id = self.alloc(Object::Local(
-                name.clone(),
-                values.next().unwrap_or_default(),
-                parent,
-            ))?;
-            self.frame()?.env = Some(id);
+            self.bind_one(name, values.next().unwrap_or_default())?;
         }
         Ok(())
     }
@@ -290,6 +337,69 @@ impl Vm {
         }
         Ok(Value::Table(0))
     }
+    #[inline]
+    pub(super) fn local_at(&self, depth: usize) -> Answer<Id> {
+        let mut env = self.frames.last().and_then(|f| f.env);
+        for _ in 0..depth {
+            let Some(Object::Local(_, _, parent)) = env.and_then(|id| self.objects.get(id)) else {
+                return Err("invalid binding depth".into());
+            };
+            env = *parent;
+        }
+        env.ok_or_else(|| "missing local".into())
+    }
+
+    pub(super) fn read_field(
+        &mut self,
+        program: &super::Program,
+        field: &Global,
+        fallback: bool,
+    ) -> Answer<()> {
+        let t = self.pop()?;
+        if let Value::Table(id) = t {
+            let table = self.data(id)?;
+            let value = if let Some(i) = table.global_slot(field) {
+                table.fields[i].1.clone()
+            } else if table.meta.is_some() {
+                return self.index(program, t, field.key.clone(), false, fallback);
+            } else if fallback && id != 0 {
+                self.load_global(field)?
+            } else {
+                Value::Nil
+            };
+            self.frame()?.stack.push(value);
+            return Ok(());
+        }
+        self.index(program, t, field.key.clone(), false, fallback)
+    }
+
+    #[inline]
+    pub(super) fn load_global(&self, global: &Global) -> Answer<Value> {
+        let table = self.data(0)?;
+        if let Some(i) = table.global_slot(global) {
+            return Ok(table.fields[i].1.clone());
+        }
+        if table.meta.is_none() {
+            return Ok(Value::Nil);
+        }
+        self.get(&Value::Table(0), &global.key)
+    }
+
+    pub(super) fn store_global(&mut self, global: &Global, value: Value) -> Answer<()> {
+        let cost = self.data(0)?.fields.len() / 8 + 1;
+        self.spend(cost)?;
+        let Object::Table(table) = &mut self.objects[0] else {
+            return Err("invalid globals".into());
+        };
+        if let Some(i) = table.global_slot(global) {
+            table.replace(i, value);
+        } else if value != Value::Nil {
+            global.slot.set(table.fields.len());
+            table.insert(global.key.clone(), value);
+        }
+        Ok(())
+    }
+
     pub(super) fn load(&self, name: &str) -> Answer<Value> {
         if let Some(id) = self.local(name)?
             && let Object::Local(_, v, _) = &self.objects[id]

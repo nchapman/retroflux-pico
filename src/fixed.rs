@@ -106,6 +106,7 @@ fn shift_left(value: i32, count: i32) -> i32 {
     }
 }
 
+#[inline]
 pub(crate) fn binary(op: &str, a: i32, b: i32) -> Option<i32> {
     let count = b >> 16;
     Some(match op {

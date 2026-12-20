@@ -122,6 +122,76 @@ fn paused_coroutine_survives_snapshot_and_returns_to_caller() {
 }
 
 #[test]
+fn globals_survive_field_shifts_and_rewinding_to_an_older_layout() {
+    let mut host = load(
+        br#"
+        spare=1 ink=8 other=3
+        function paint() ink+=1 cls(ink) end
+        paint() flip()
+        spare=nil paint() flip()
+        ink=nil ink=7 paint() flip()
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    let first = host.video.last_frame().unwrap().data.to_vec();
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+    host.restore_state(&state).unwrap();
+    host.run_frames(1).unwrap();
+    assert_ne!(host.video.last_frame().unwrap().data, first);
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn indexed_fields_keep_iteration_order_after_deletion_and_reinsertion() {
+    let mut host = load(
+        br#"
+        local t={}
+        for i=1,40 do t['k'..i]=i end
+        local function read(x) return x.k33 end
+        local before=read(t)
+        t.k3=nil t.k3=42 t.k33=8
+        local last,count=nil,0
+        for k,v in pairs(t) do last=k count+=1 end
+        if before==33 and read(t)==8 and t.k3==42 and count==40 and last=='k3' then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn captured_names_and_local_environments_shadow_globals() {
+    let mut host = load(
+        br#"
+        ink=3
+        local function outer(ink)
+            return function() ink+=1 return ink end
+        end
+        local next_ink=outer(6)
+        do local _ENV={ink=next_ink()} ink+=1 cls(ink) end
+        if ink!=3 or next_ink()!=8 then cls(0) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
 fn closure_mutation_survives_yield_and_restore() {
     let mut host = load(
         b"local x=0 local function draw() x+=1 pset(x,0,8) end while true do draw() flip() end",

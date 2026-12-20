@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 type Id = usize;
 type Answer<T> = Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub(crate) enum Value {
     #[default]
     Nil,
@@ -48,6 +48,13 @@ impl Value {
             Self::Table(_) => b"[table]".to_vec(),
             Self::Thread(_) => b"[thread]".to_vec(),
             _ => b"[function]".to_vec(),
+        }
+    }
+    fn bytes_len(&self) -> usize {
+        if let Self::Bytes(s) = self {
+            s.len()
+        } else {
+            0
         }
     }
     fn name(s: &str) -> Self {
@@ -88,6 +95,18 @@ impl Frame {
     fn pop(&mut self) -> Answer<Value> {
         self.stack.pop().ok_or_else(|| "missing operand".into())
     }
+    fn single(&mut self) -> Answer<Value> {
+        let start = self.marks.pop().ok_or("missing argument mark")?;
+        if start > self.stack.len() {
+            return Err("invalid argument mark".into());
+        }
+        self.stack.truncate(start + 1);
+        if self.stack.len() == start {
+            Ok(Value::Nil)
+        } else {
+            self.pop()
+        }
+    }
     fn list(&mut self) -> Answer<Vec<Value>> {
         let start = self.marks.pop().ok_or("missing argument mark")?;
         if start > self.stack.len() {
@@ -95,17 +114,23 @@ impl Frame {
         }
         Ok(self.stack.split_off(start))
     }
+    fn accept_index(&mut self, method: bool, value: Value) {
+        if method {
+            let receiver = self.stack.pop().unwrap_or_default();
+            self.stack.push(value);
+            self.marks.push(self.stack.len());
+            self.stack.push(receiver);
+        } else {
+            self.stack.push(value);
+        }
+    }
     fn accept(&mut self, how: Results, values: Vec<Value>) {
         match how {
             Results::Discard => (),
             // OP_SELF keeps the receiver live while __index runs, even
             // if that lookup yields before returning a callable.
             Results::Method => {
-                let receiver = self.stack.pop().unwrap_or_default();
-                self.stack
-                    .push(values.into_iter().next().unwrap_or_default());
-                self.marks.push(self.stack.len());
-                self.stack.push(receiver);
+                self.accept_index(true, values.into_iter().next().unwrap_or_default())
             }
             Results::One => self
                 .stack
@@ -188,9 +213,11 @@ impl Vm {
             .last_mut()
             .ok_or_else(|| "missing call frame".into())
     }
+    #[inline]
     fn pop(&mut self) -> Answer<Value> {
         self.frame()?.pop()
     }
+    #[inline]
     fn push(&mut self, v: Value) -> Answer<()> {
         if let Value::Bytes(s) = &v {
             self.spend(s.len() / 16)?;
@@ -220,12 +247,73 @@ impl Vm {
                 }
             }
             self.frame()?.pc += 1;
-            match self.execute(program, devices, op) {
-                Ok(true) => break,
-                Ok(false) => (),
-                Err(e) => {
-                    return Err(format!("guest function {id} instruction {pc}: {e}"));
+            // Keep the common stack and binding operations in the dispatch
+            // loop; calls and table construction have much larger stack frames.
+            match op {
+                Op::Push(v) => self.push(v.clone())?,
+                Op::Binary(op) => self.apply_binary(program, op)?,
+                Op::LoadLocal(depth) => {
+                    let id = self.local_at(*depth)?;
+                    let Some(Object::Local(_, v, _)) = self.objects.get(id) else {
+                        return Err("invalid binding".into());
+                    };
+                    self.push(v.clone())?;
                 }
+                Op::StoreLocal(depth) => {
+                    let id = self.local_at(*depth)?;
+                    let v = self.frame()?.single()?;
+                    let Some(Object::Local(_, slot, _)) = self.objects.get_mut(id) else {
+                        return Err("invalid binding".into());
+                    };
+                    *slot = v;
+                }
+                Op::ReadField(field, fallback) => {
+                    self.spend(1 + field.key.bytes_len() / 16)?;
+                    self.frame()?.pc += 1;
+                    self.read_field(program, field, *fallback)?;
+                }
+                Op::LoadGlobal(global) => self.push(self.load_global(global)?)?,
+                Op::StoreGlobal(global) => {
+                    let v = self.frame()?.single()?;
+                    self.store_global(global, v)?;
+                }
+                Op::Enter => {
+                    let f = self.frame()?;
+                    f.scopes.push(f.env);
+                }
+                Op::Leave => {
+                    let f = self.frame()?;
+                    f.env = f.scopes.pop().ok_or("scope underflow")?;
+                }
+                Op::Mark => {
+                    let f = self.frame()?;
+                    f.marks.push(f.stack.len());
+                }
+                Op::Branch(to) => {
+                    if !self.pop()?.truth() {
+                        self.frame()?.pc = *to;
+                    }
+                }
+                Op::Short(truth, to) => {
+                    let v = self.pop()?;
+                    if v.truth() == *truth {
+                        self.push(v)?;
+                        self.frame()?.pc = *to;
+                    }
+                }
+                Op::Jump(to, depth) => {
+                    let f = self.frame()?;
+                    f.unwind(*depth)?;
+                    f.pc = *to;
+                }
+
+                _ => match self.execute(program, devices, op) {
+                    Ok(true) => break,
+                    Ok(false) => (),
+                    Err(e) => {
+                        return Err(format!("guest function {id} instruction {pc}: {e}"));
+                    }
+                },
             }
         }
         self.collect()?;
@@ -233,7 +321,6 @@ impl Vm {
     }
     fn execute(&mut self, program: &Program, devices: &mut impl Devices, op: &Op) -> Answer<bool> {
         match op {
-            Op::Push(v) => self.push(v.clone())?,
             Op::Load(name) => {
                 let v = self.load(name)?;
                 self.push(v)?;
@@ -247,17 +334,9 @@ impl Vm {
                 let args = self.frame()?.args.clone();
                 self.frame()?.accept(*results, args);
             }
-            Op::Enter => {
-                let f = self.frame()?;
-                f.scopes.push(f.env);
-            }
-            Op::Leave => {
-                let f = self.frame()?;
-                f.env = f.scopes.pop().ok_or("scope underflow")?;
-            }
-            Op::Mark => {
-                let f = self.frame()?;
-                f.marks.push(f.stack.len());
+            Op::Bind(names) if names.len() == 1 => {
+                let value = self.frame()?.single()?;
+                self.bind_one(&names[0], value)?;
             }
             Op::Bind(names) => {
                 let values = self.frame()?.list()?;
@@ -308,24 +387,6 @@ impl Vm {
                 let v = self.unary(op, a, devices)?;
                 self.push(v)?;
             }
-            Op::Binary(op) => self.apply_binary(program, op)?,
-            Op::Branch(to) => {
-                if !self.pop()?.truth() {
-                    self.frame()?.pc = *to;
-                }
-            }
-            Op::Short(truth, to) => {
-                let v = self.pop()?;
-                if v.truth() == *truth {
-                    self.push(v)?;
-                    self.frame()?.pc = *to;
-                }
-            }
-            Op::Jump(to, depth) => {
-                let f = self.frame()?;
-                f.unwind(*depth)?;
-                f.pc = *to;
-            }
             Op::ForNext(name, to) => self.for_next(name, *to)?,
             Op::IterNext(names, to) => {
                 let args = self.frame()?.list()?;
@@ -345,10 +406,32 @@ impl Vm {
             Op::Return => self.return_values()?,
             Op::Sample => devices.sample(),
             Op::Yield => return Ok(true),
+            _ => unreachable!("handled by the dispatch loop"),
         }
         Ok(false)
     }
+    #[inline]
     fn apply_binary(&mut self, program: &Program, op: &str) -> Answer<()> {
+        let stack = &mut self.frame()?.stack;
+        if let [.., Value::Num(a), Value::Num(b)] = stack.as_slice()
+            && op != ".."
+        {
+            let result = match op {
+                "==" => Value::Bool(a == b),
+                "!=" | "~=" => Value::Bool(a != b),
+                "<" => Value::Bool(a < b),
+                "<=" => Value::Bool(a <= b),
+                ">" => Value::Bool(a > b),
+                ">=" => Value::Bool(a >= b),
+                _ => Value::Num(fixed::binary(op, *a, *b).ok_or("unknown operator")?),
+            };
+            stack.pop();
+            *stack.last_mut().ok_or("missing operand")? = result;
+            return Ok(());
+        }
+        self.binary_slow(program, op)
+    }
+    fn binary_slow(&mut self, program: &Program, op: &str) -> Answer<()> {
         let b = self.pop()?;
         let a = self.pop()?;
         if let Some(f) = self.operator(op, &a, &b)? {
@@ -373,6 +456,15 @@ impl Vm {
         Ok(())
     }
     fn assign(&mut self, targets: &[Option<String>]) -> Answer<()> {
+        if let [target] = targets {
+            let v = self.frame()?.single()?;
+            if let Some(name) = target {
+                return self.store(name, v);
+            }
+            let k = self.pop()?;
+            let t = self.pop()?;
+            return self.set(&t, k, v);
+        }
         let mut values = self.frame()?.list()?;
         values.resize(targets.len(), Value::Nil);
         for (name, v) in targets.iter().zip(values).rev() {
@@ -398,7 +490,7 @@ impl Vm {
                 "$index",
                 n.checked_add(step).map(Value::Num).unwrap_or_default(),
             )?;
-            self.bind(&[name.to_owned()], vec![Value::Num(n)])?;
+            self.bind_one(name, Value::Num(n))?;
         }
         Ok(())
     }
