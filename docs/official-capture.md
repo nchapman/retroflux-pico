@@ -6,6 +6,40 @@ not native input recording or an acceptance oracle. FAKE-08 seed1 remains
 our [parity target](../suites/gameplay/README.md). Don't regenerate inputs
 or change pins to explain a difference here.
 
+## Start with Signal Run
+
+Load [Signal Run](../examples/signal-run.p8) in PICO-8 and type `run`.
+Catch the pulses to build a streak. Up/down takes control, O changes the
+instrument and X returns to autopilot. No input is needed for the demo.
+
+The spinning spokes test clipped lines and camera offsets. The ship panel
+uses sprite RAM, map flags, copies, flips and scaling. The curves use fixed-point
+trigonometry. Each pink dot should sit under its white partner if `rnd(0)`
+leaves the seeded stream untouched. The bottom strip displays all 16 base inks.
+
+With the Python environment below and the [matching font](../README.md#build-and-test),
+run from the repository root:
+
+```sh
+python -B tools/signal_run.py
+# Reuse the printed directory after changing Rust, without launching PICO-8:
+python -B tools/signal_run.py --reference .retroflux/captures/signal-XXXXXXXX
+```
+
+The first command runs the trusted default player (or `--binary PATH`) on a
+private copy of the original example. It samples 120 completed draws as PNGs
+before the next update. The SDK example skips its installation step and runs
+the same Lua with no input. Comparison truncates official RGB to RGB565 but
+does not normalize black or skip mismatches. Counts are pixel occurrences over
+all draws; draws start at 1 and coordinates at 0. Regions locate differences,
+not necessarily their cause. Exit codes: 0 exact, 1 differences, 2 capture or
+replay error. FAKE-08 compatibility differences are expected. Refresh the
+baseline for a different player version or after editing the cart or hook.
+
+This compares video only. `cargo test --test signal_run` exercises reset,
+input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
+tests the comparator. Neither replaces frozen gameplay acceptance.
+
 ## Replay an existing recording
 
 Use your licensed PICO-8 installation and a trusted single-file `.p8.png`
