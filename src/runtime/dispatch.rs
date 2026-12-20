@@ -9,6 +9,9 @@ pub(super) enum Arithmetic {
     Sub,
     Mul,
     Div,
+    FloorDiv,
+    Mod,
+    And,
     Eq,
     Ne,
     Lt,
@@ -24,6 +27,9 @@ impl Arithmetic {
             "-" => Self::Sub,
             "*" => Self::Mul,
             "/" => Self::Div,
+            "\\" => Self::FloorDiv,
+            "%" => Self::Mod,
+            "&" => Self::And,
             "==" => Self::Eq,
             "!=" | "~=" => Self::Ne,
             "<" => Self::Lt,
@@ -40,6 +46,9 @@ impl Arithmetic {
             Self::Sub => Value::Num(a.wrapping_sub(b)),
             Self::Mul => Value::Num(fixed::multiply(a, b)),
             Self::Div => Value::Num(fixed::divide(a, b)),
+            Self::FloorDiv => Value::Num(fixed::floor_divide(a, b)),
+            Self::Mod => Value::Num(fixed::modulo(a, b)),
+            Self::And => Value::Num(a & b),
             Self::Eq => Value::Bool(a == b),
             Self::Ne => Value::Bool(a != b),
             Self::Lt => Value::Bool(a < b),
@@ -101,17 +110,22 @@ impl Frame {
         &mut self,
         depth: usize,
         objects: &mut [Object],
-        next: Option<&Op>,
+        tail: &[Op],
         fuel: &mut usize,
     ) -> Answer<usize> {
         let t = local_at(objects, self, depth)?;
         if let Value::Table(id) = *t
-            && let Some(Op::ReadField(key, _)) = next
+            && let Some(Op::ReadField(key, _)) = tail.first()
         {
             if let Some(Object::Table(table)) = objects.get(id)
                 && let Some(v) = table.cached(key)
             {
                 charge(fuel, 2 + key.key.bytes_len() / 16)?;
+                if let Value::Num(n) = v
+                    && let Some(Op::Binary(kind, _)) = tail.get(2)
+                {
+                    return Ok(2 + self.combine(*kind, *n, fuel)?);
+                }
                 self.stack.push(v.clone());
                 return Ok(2);
             }
@@ -289,8 +303,10 @@ impl Frame {
     fn load_global(
         &mut self,
         key: &super::compiler::Global,
-        objects: &[Object],
+        objects: &mut [Object],
         fuel: &mut usize,
+        ops: &[Op],
+        pc: &mut usize,
     ) -> Answer<bool> {
         let Some(Object::Table(table)) = objects.first() else {
             return Ok(false);
@@ -298,10 +314,35 @@ impl Frame {
         let Some(v) = table.cached(key) else {
             return Ok(false);
         };
+        if let Value::Table(id) = v
+            && let Some(Op::ReadField(field, _)) = ops.get(*pc)
+            && let Some(Object::Table(t)) = objects.get(*id)
+            && let Some(value) = t.cached(field)
+        {
+            // ReadField replaces the key push; its original Index still
+            // occupies the next PC. Charge and consume both slots.
+            charge(fuel, 2 + field.key.bytes_len() / 16)?;
+            self.stack.push(value.clone());
+            *pc += 2;
+            return Ok(true);
+        }
         if let Value::Bytes(bytes) = v {
             charge(fuel, bytes.len() / 16)?;
         }
         self.stack.push(v.clone());
+        match ops.get(*pc) {
+            Some(Op::Mark) => {
+                charge(fuel, 1)?;
+                self.mark()?;
+                *pc += 1;
+            }
+            Some(Op::MarkLocal(depth)) => {
+                charge(fuel, 1)?;
+                self.mark_local(*depth, objects, fuel)?;
+                *pc += 2;
+            }
+            _ => (),
+        }
         Ok(true)
     }
     #[inline(always)]
@@ -445,7 +486,15 @@ impl Frame {
         Ok(0)
     }
     #[inline]
-    fn control(&mut self, ops: &[Op], op: &Op, fuel: &mut usize, mut pc: usize) -> Answer<usize> {
+    fn control(
+        &mut self,
+        ops: &[Op],
+        op: &Op,
+        fuel: &mut usize,
+        mut pc: usize,
+        objects: &mut [Object],
+        handles: &mut Handles,
+    ) -> Answer<usize> {
         match op {
             Op::EmptyScope => {
                 if self.scopes.len() >= 256 {
@@ -463,6 +512,14 @@ impl Frame {
                     charge(fuel, 1)?;
                     self.enter()?;
                     pc += 1;
+                    if let Some(Op::ForNext(name, end)) = ops.get(pc) {
+                        charge(fuel, 1)?;
+                        pc = if self.for_next(objects, name, handles, fuel)? {
+                            pc + 1
+                        } else {
+                            *end
+                        };
+                    }
                 }
             }
             Op::Branch(to) => {
@@ -472,6 +529,10 @@ impl Frame {
                         charge(fuel, 2)?;
                         pc += 2;
                     }
+                } else if matches!(ops.get(pc), Some(Op::Enter)) {
+                    charge(fuel, 1)?;
+                    self.enter()?;
+                    pc += 1;
                 }
             }
             Op::Jump(to, depth) => {
@@ -500,6 +561,48 @@ impl Frame {
         self.stack.push(key.clone());
         Ok(())
     }
+    // Bypass the mark and two temporary stack values only for a raw array
+    // hit or a numeric update. All other cases resume at the second load.
+    #[inline]
+    fn assign_local(
+        &mut self,
+        operands: (usize, usize),
+        tail: &[Op],
+        objects: &mut [Object],
+        fuel: &mut usize,
+        handles: &mut Handles,
+    ) -> Answer<usize> {
+        let (a, b) = operands;
+        if self.stack.len() <= 65534
+            && self.marks.len() < 256
+            && let Value::Num(rhs) = *local_at(objects, self, b)?
+        {
+            let lhs = local_at(objects, self, a)?;
+            match (tail, lhs) {
+                ([_, _, _, Op::Bind(names), ..], Value::Table(id)) => {
+                    let id = *id;
+                    if let Some(Object::Table(table)) = objects.get(id)
+                        && let Some(item) = table.array_item(rhs)
+                    {
+                        charge(fuel, 4 + 4)?;
+                        self.bind_one(handles.reserve(), &names[0], item.clone());
+                        return Ok(4);
+                    }
+                }
+                ([_, Op::WithLocal(_, kind), ..], slot @ Value::Num(_)) => {
+                    if let Some(v) = kind.evaluate(slot.number(), rhs) {
+                        charge(fuel, 4)?;
+                        *slot = v;
+                        return Ok(4);
+                    }
+                }
+                _ => (),
+            }
+        }
+        self.mark_local(a, objects, fuel)?;
+        Ok(1)
+    }
+
     #[inline]
     pub(super) fn dispatch<'a>(
         &mut self,
@@ -533,7 +636,7 @@ impl Frame {
                     pc += self.local_arithmetic(objects, *a, op, *kind, fuel)?
                 }
                 Op::LocalField(depth) => {
-                    pc += self.local_field(*depth, objects, ops.get(pc), fuel)?
+                    pc += self.local_field(*depth, objects, &ops[pc..], fuel)?
                 }
                 Op::WithNumber(n, kind) => pc += self.combine(*kind, *n, fuel)?,
                 Op::WithLocal(depth, _) | Op::LoadLocal(depth) => {
@@ -541,21 +644,8 @@ impl Frame {
                 }
                 Op::StoreLocal(depth) => *local_at(objects, self, *depth)? = self.single()?,
                 Op::LoadGlobal(key) => {
-                    if !self.load_global(key, objects, fuel)? {
+                    if !self.load_global(key, objects, fuel, ops, &mut pc)? {
                         break op;
-                    }
-                    match ops.get(pc) {
-                        Some(Op::Mark) => {
-                            charge(fuel, 1)?;
-                            self.mark()?;
-                            pc += 1;
-                        }
-                        Some(Op::MarkLocal(depth)) => {
-                            charge(fuel, 1)?;
-                            self.mark_local(*depth, objects, fuel)?;
-                            pc += 2;
-                        }
-                        _ => (),
                     }
                 }
                 Op::Field => self.write_field(objects, fuel, true)?,
@@ -598,11 +688,20 @@ impl Frame {
                     }
                 }
                 Op::EmptyScope | Op::Exit(..) | Op::Jump(..) | Op::Branch(_) => {
-                    pc = self.control(ops, op, fuel, pc)?
+                    pc = self.control(ops, op, fuel, pc, objects, handles)?;
+                    if handles.full() {
+                        break &Op::Collect;
+                    }
                 }
                 Op::LocalKey(depth) => {
                     self.local_key(objects, *depth, ops.get(pc), fuel)?;
                     pc += 1;
+                }
+                Op::AssignLocal(a, b) => {
+                    pc += self.assign_local((*a, *b), &ops[pc..], objects, fuel, handles)?;
+                    if handles.full() {
+                        break &Op::Collect;
+                    }
                 }
                 Op::MarkLocal(depth) => {
                     self.mark_local(*depth, objects, fuel)?;

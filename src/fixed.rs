@@ -107,6 +107,15 @@ fn shift_left(value: i32, count: i32) -> i32 {
 }
 
 #[inline]
+pub(crate) fn floor_divide(a: i32, b: i32) -> i32 {
+    divide(a, b) & !0xffff
+}
+#[inline]
+pub(crate) fn modulo(a: i32, b: i32) -> i32 {
+    a.checked_rem_euclid(b.saturating_abs()).unwrap_or(0)
+}
+
+#[inline]
 pub(crate) fn binary(op: &str, a: i32, b: i32) -> Option<i32> {
     let count = b >> 16;
     Some(match op {
@@ -114,8 +123,8 @@ pub(crate) fn binary(op: &str, a: i32, b: i32) -> Option<i32> {
         "-" => a.wrapping_sub(b),
         "*" => multiply(a, b),
         "/" => divide(a, b),
-        "\\" => divide(a, b) & !0xffff,
-        "%" => a.checked_rem_euclid(b.saturating_abs()).unwrap_or(0),
+        "\\" => floor_divide(a, b),
+        "%" => modulo(a, b),
         "^" => power(a, b),
         "&" => a & b,
         "|" => a | b,

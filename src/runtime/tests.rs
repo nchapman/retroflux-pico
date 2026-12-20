@@ -47,6 +47,86 @@ fn check_all(source: &[u8], expected: &[Value]) {
     assert_eq!(fuel, ordinary_fuel);
 }
 
+fn check_assignments(source: &[u8], expected: Vec<Value>) {
+    let mut program = Program::compile(source).unwrap();
+    let fast = run(&program);
+    // Restore the original mark, leaving both operands and the operation
+    // at their original PCs. Compare guest output and remaining fuel.
+    let mut restored = 0;
+    for op in &mut program.0[0].ops {
+        if matches!(op, Op::AssignLocal(..)) {
+            *op = Op::Mark;
+            restored += 1;
+        }
+    }
+    assert!(restored > 0);
+    let ordinary = run(&program);
+    assert_eq!(ordinary.0, [expected]);
+    assert_eq!(fast, ordinary);
+}
+
+#[test]
+fn indexed_bindings_and_numeric_updates_match_ordinary_loop_costs() {
+    check_assignments(
+        br#"local items={9,11,13}
+            local total=0
+            for i=3,1,-1 do
+                local n=items[i]
+                if n then total+=n end
+            end
+            local divisor=4
+            local q=total
+            q=q\divisor
+            total=total%divisor
+            local bits=12
+            bits=bits&divisor
+            printh(total,q,bits)"#,
+        vec![Value::int(1), Value::int(8), Value::int(4)],
+    );
+}
+
+#[test]
+fn local_assignments_fall_back_to_guest_index_and_arithmetic() {
+    check_assignments(
+        br#"local t=setmetatable({false},{__index=function(t,k) return k+1 end})
+            local i=1
+            local first=t[i]
+            i=2
+            local missing=t[i]
+            local v=setmetatable({n=7},{__mod=function(a,b) return a.n+b end})
+            v=v%missing
+            printh(first,missing,v)"#,
+        vec![Value::Bool(false), Value::int(3), Value::int(10)],
+    );
+}
+
+#[test]
+fn cached_field_arithmetic_observes_rebinding_and_non_numeric_values() {
+    let mut program = Program::compile(
+        br#"settings={scale=2}
+            local t={amount=3}
+            local function score() return settings.scale*t.amount end
+            local a=score()
+            local b=score()
+            settings={other=1,scale=5}
+            t.amount=setmetatable({},{__mul=function(n,t) return n+9 end})
+            printh(a,b,score())"#,
+    )
+    .unwrap();
+    let fast = run(&program);
+    assert_eq!(fast.0, [vec![Value::int(6), Value::int(6), Value::int(14)]]);
+    // A field read represents Push(key) and the following Index. Restore
+    // the push to exercise ordinary indexing and compare instruction costs.
+    for function in &mut program.0 {
+        for op in &mut function.ops {
+            if let Op::ReadField(field, _) = op {
+                *op = Op::Push(field.key.clone());
+            }
+        }
+    }
+    assert_eq!(fast, run(&program));
+}
+
 #[test]
 fn all_empty_and_sparse_arrays_match_guest_iterator() {
     check_all(b"for v in all({}) do printh(v) end", &[]);

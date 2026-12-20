@@ -49,6 +49,7 @@ pub(super) enum Op {
     EmptyScope,
     Exit(usize, usize),
     MarkLocal(usize),
+    AssignLocal(usize, usize),
     LocalKey(usize),
     WithNumber(i32, Arithmetic),
     WithLocal(usize, Arithmetic),
@@ -295,6 +296,27 @@ fn fuse_loads(ops: &mut [Op]) {
             (Op::LoadLocal(a), Op::Push(_)) => Op::LocalKey(*a),
             (Op::LoadLocal(a), Op::WithNumber(n, kind)) => Op::LocalNumber(*a, *n, *kind),
             (Op::LoadLocal(a), Op::WithLocal(b, kind)) => Op::LocalPair(*a, *b, *kind),
+            _ => continue,
+        };
+    }
+    // Specialize single-result assignments, leaving the mark and operands
+    // recoverable if the operation needs a guest metamethod.
+    for pc in 0..ops.len().saturating_sub(4) {
+        ops[pc] = match &ops[pc..pc + 5] {
+            [
+                Op::MarkLocal(t),
+                _,
+                Op::LoadLocal(k),
+                Op::LocalIndex,
+                Op::Bind(names),
+            ] if names.len() == 1 => Op::AssignLocal(*t, *k),
+            [
+                Op::MarkLocal(a),
+                _,
+                Op::WithLocal(b, _),
+                _,
+                Op::StoreLocal(dst),
+            ] if a == dst => Op::AssignLocal(*a, *b),
             _ => continue,
         };
     }
