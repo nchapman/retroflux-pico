@@ -44,6 +44,7 @@ pub(super) enum Destination {
 pub(super) enum Op {
     Collect,
     LocalField(usize),
+    FieldOperand(usize, usize),
     LocalNumber(usize, i32, Arithmetic),
     LocalPair(usize, usize, Arithmetic),
     EmptyScope,
@@ -294,6 +295,11 @@ fn fuse_loads(ops: &mut [Op]) {
     }
     for pc in 1..ops.len() {
         ops[pc - 1] = match (&ops[pc - 1], &ops[pc]) {
+            (Op::LoadLocal(a), Op::LocalField(b))
+                if matches!(ops.get(pc + 3), Some(Op::Binary(..))) =>
+            {
+                Op::FieldOperand(*a, *b)
+            }
             (Op::LoadLocal(a), Op::Push(_)) => Op::LocalKey(*a),
             (Op::LoadLocal(a), Op::WithNumber(n, kind)) => Op::LocalNumber(*a, *n, *kind),
             (Op::LoadLocal(a), Op::WithLocal(b, kind)) => Op::LocalPair(*a, *b, *kind),
@@ -324,6 +330,13 @@ fn fuse_loads(ops: &mut [Op]) {
                 Op::WithLocal(..) | Op::LocalPair(..),
                 ..,
             ] => Op::MarkExpression(*a),
+            [
+                Op::MarkLocal(a),
+                _,
+                Op::Push(Value::Num(_)),
+                Op::WithLocal(..),
+                _,
+            ] if matches!(ops.get(pc + 5), Some(Op::Binary(..))) => Op::MarkExpression(*a),
             _ => continue,
         };
     }

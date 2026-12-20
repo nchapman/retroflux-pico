@@ -187,9 +187,17 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             return;
         }
         if filled {
-            let widths = scan_widths(radius, cy - t);
-            for y in t..b {
-                let w = widths[(y - t) as usize];
+            let rows = if inverted {
+                t..b
+            } else {
+                t.max(cy - radius)..b.min(cy + radius + 1)
+            };
+            let widths = (radius > 1).then(|| scan_widths(radius, cy - t));
+            for y in rows {
+                let w = match &widths {
+                    Some(w) => w[(y - t) as usize],
+                    None => radius - (y - cy).abs(),
+                };
                 if inverted && w < 0 {
                     self.horizontal_span(l..r, y, pen);
                 } else if inverted {
@@ -207,11 +215,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             // The midpoint outline rounds the longer offset to nearest,
             // reflecting the result across the diagonal for the other octants.
             for (vertical, start, end, center) in [(false, l, r, cx), (true, t, b, cy)] {
-                for v in start..end {
+                for v in start.max(center - radius)..end.min(center + radius + 1) {
                     let d = (v - center).abs();
-                    if d > radius {
-                        continue;
-                    }
                     let square = radius * radius - d * d;
                     let root = square.isqrt();
                     let long = root + i32::from(square - root * root > root);
@@ -238,12 +243,6 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
 // outermost intersection per visible row so repeated visits cost no pixels.
 fn scan_widths(radius: i32, center: i32) -> [i32; 128] {
     let mut widths = [-1; 128];
-    if radius <= 1 {
-        for (y, w) in widths.iter_mut().enumerate() {
-            *w = radius - (y as i32 - center).abs();
-        }
-        return widths;
-    }
     let mut half = radius;
     let mut row = 0;
     while half > 0 {

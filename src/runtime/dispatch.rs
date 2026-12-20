@@ -124,6 +124,36 @@ fn charge(fuel: &mut usize, units: usize) -> Answer<()> {
 }
 
 impl Frame {
+    #[inline]
+    fn field_operand(
+        &mut self,
+        a: usize,
+        b: usize,
+        objects: &mut [Object],
+        tail: &[Op],
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        let lhs = local_at(objects, self, a)?;
+        if let Value::Num(n) = *lhs {
+            if let [_, Op::ReadField(field, _), _, Op::Binary(kind, _), ..] = tail
+                && let Value::Table(id) = *local_at(objects, self, b)?
+                && let Some(Object::Table(t)) = objects.get(id)
+                && let Some(Value::Num(m)) = t.cached(field)
+                && let Some(result) = kind.evaluate(n, *m)
+                && self.stack.len() <= 65534
+            {
+                charge(fuel, 4 + field.key.bytes_len() / 16)?;
+                self.stack.push(result);
+                return Ok(4);
+            }
+            self.stack.push(Value::Num(n));
+        } else {
+            charge(fuel, lhs.bytes_len() / 16)?;
+            let v = lhs.clone();
+            self.stack.push(v);
+        }
+        Ok(0)
+    }
     #[inline(always)]
     fn local_field(
         &mut self,
@@ -346,6 +376,32 @@ impl Frame {
         self.scopes.push(self.env);
         Ok(())
     }
+    // Only numeric, frame-local operands are safe to read without pushing
+    // arguments. Use the current callable, not the name at the call site.
+    #[inline]
+    fn local_math(&self, name: &str, tail: &[Op]) -> Option<(i32, usize)> {
+        let [Op::MarkLocal(a), _, rest @ ..] = tail else {
+            return None;
+        };
+        if self.stack.len() > 65533 || self.marks.len() >= 256 || name == "tonum" {
+            return None;
+        }
+        let number = |depth: usize| match self.locals.iter().rev().nth(depth)?.value {
+            Value::Num(n) => Some(n),
+            _ => None,
+        };
+        let (rhs, argc) = match rest {
+            [Op::Call(Results::One | Results::Many), ..] => (0, 1),
+            [
+                Op::Push(Value::Num(n)),
+                Op::Call(Results::One | Results::Many),
+                ..,
+            ] => (*n, 2),
+            [Op::LoadLocal(b), Op::Call(Results::One | Results::Many), ..] => (number(*b)?, 2),
+            _ => return None,
+        };
+        Some((fixed::math(name, &[number(*a)?, rhs])?, argc))
+    }
     #[inline(always)]
     fn load_global(
         &mut self,
@@ -361,6 +417,15 @@ impl Frame {
         let Some(v) = table.cached(key) else {
             return Ok(false);
         };
+        if let Value::Native(name) = v
+            && let Some((n, argc)) = self.local_math(name, &ops[*pc..])
+        {
+            // Mark, argument loads, Call, argument transfer and native cost.
+            charge(fuel, 3 + 2 * argc)?;
+            self.stack.push(Value::Num(n));
+            *pc += argc + 2;
+            return Ok(true);
+        }
         if let Value::Table(id) = v
             && let Some(Op::ReadField(field, _)) = ops.get(*pc)
             && let Some(Object::Table(t)) = objects.get(*id)
@@ -570,12 +635,12 @@ impl Frame {
             }
             Op::Exit(to, depth) => {
                 charge(fuel, 1)?;
-                self.leave()?;
-                self.unwind(*depth)?;
                 pc = *to;
-                if matches!(ops.get(pc), Some(Op::Enter)) {
+                // A same-depth back edge re-enters with the same parent.
+                // Drop this iteration's locals but reuse the scope marker.
+                if matches!(ops.get(pc), Some(Op::Enter)) && self.scopes.len() == *depth + 1 {
                     charge(fuel, 1)?;
-                    self.enter()?;
+                    self.restore_scope(*self.scopes.last().ok_or("scope underflow")?);
                     pc += 1;
                     if let Some(Op::ForNext(name, end)) = ops.get(pc) {
                         charge(fuel, 1)?;
@@ -585,6 +650,9 @@ impl Frame {
                             *end
                         };
                     }
+                } else {
+                    self.leave()?;
+                    self.unwind(*depth)?;
                 }
             }
             Op::Branch(to) => {
@@ -717,6 +785,21 @@ impl Frame {
         let mut i = 1;
         loop {
             let (kind, rhs, skip) = match &tail[i..] {
+                [
+                    Op::Push(Value::Num(n)),
+                    Op::WithLocal(b, inner),
+                    _,
+                    Op::Binary(k, _),
+                    ..,
+                ] => {
+                    let Value::Num(m) = *local_at(objects, self, *b)? else {
+                        break;
+                    };
+                    let Some(Value::Num(rhs)) = inner.evaluate(*n, m) else {
+                        break;
+                    };
+                    (*k, rhs, 4)
+                }
                 [Op::WithLocal(b, k), _, ..] => {
                     let Value::Num(n) = *local_at(objects, self, *b)? else {
                         break;
@@ -836,6 +919,9 @@ impl Frame {
                 }
                 Op::LocalNumber(a, _, kind) | Op::LocalPair(a, _, kind) => {
                     pc += self.local_arithmetic(objects, *a, op, *kind, fuel)?
+                }
+                Op::FieldOperand(a, b) => {
+                    pc += self.field_operand(*a, *b, objects, &ops[pc..], fuel)?
                 }
                 Op::LocalField(depth) => {
                     pc += self.local_field(*depth, objects, &ops[pc..], fuel)?

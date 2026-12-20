@@ -191,6 +191,77 @@ fn cached_field_arithmetic_observes_rebinding_and_non_numeric_values() {
 }
 
 #[test]
+fn numeric_calls_follow_rebound_globals_and_match_ordinary_call_costs() {
+    let mut program = Program::compile(
+        br#"
+        op=band
+        for i=1,4 do
+            local x,y=-3,6
+            local a,b,c=abs(x),min(x,y),op(y,3)
+            printh(a,b,c)
+            if i==2 then op=max end
+            if i==3 then op=function(a,b) return a+b end end
+        end
+    "#,
+    )
+    .unwrap();
+    let fast = run(&program);
+    for op in &mut program.0[0].ops {
+        if matches!(op, Op::MarkLocal(_)) {
+            *op = Op::Mark;
+        }
+    }
+    let ordinary = run(&program);
+    assert_eq!(ordinary.0, [2, 2, 6, 9].map(|c| [3, -3, c].map(Value::int)));
+    assert_eq!(fast, ordinary);
+}
+
+#[test]
+fn field_and_nested_operands_match_unfused_loads_across_iterations() {
+    let mut program = Program::compile(
+        br#"
+        local t={scale=3}
+        local f={}
+        for i=1,3 do
+            local x,y=4,0.25
+            local a=x*t.scale
+            local b=x*(1-y)+i*y
+            f[i]=function() return a,b end
+            if i==2 then t.scale=setmetatable({},{__mul=function(n,t) return n+6 end}) end
+        end
+        for i=1,3 do printh(f[i]()) end
+    "#,
+    )
+    .unwrap();
+    let fast = run(&program);
+    let mut replaced = [false; 3];
+    for op in &mut program.0[0].ops {
+        match op {
+            Op::FieldOperand(depth, _) => {
+                *op = Op::LoadLocal(*depth);
+                replaced[0] = true;
+            }
+            Op::MarkExpression(_) => {
+                *op = Op::Mark;
+                replaced[1] = true;
+            }
+            Op::Exit(..) => {
+                *op = Op::Leave;
+                replaced[2] = true;
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(replaced, [true; 3]);
+    let ordinary = run(&program);
+    assert_eq!(
+        ordinary.0,
+        [[12, 13], [12, 14], [10, 15]].map(|[a, b]| [Value::int(a), Value::Num(b << 14)])
+    );
+    assert_eq!(fast, ordinary);
+}
+
+#[test]
 fn all_empty_and_sparse_arrays_match_guest_iterator() {
     check_all(b"for v in all({}) do printh(v) end", &[]);
     check_all(

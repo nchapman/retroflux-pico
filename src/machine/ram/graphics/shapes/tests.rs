@@ -119,6 +119,27 @@ fn filled_rows_match_point_paint_and_nibble_store_order() {
 }
 
 #[test]
+fn tiny_filled_circles_and_their_inverse_cover_complementary_rows() {
+    for radius in [0, 1] {
+        for inverted in [false, true] {
+            let mut ram = Ram::new(&[]);
+            ram.0[0x5f34] = if inverted { 2 } else { 0 };
+            let mut bus = ram.bus(|_, _, _| {});
+            bus.graphics("clip", &[0, 0, 7, 7].map(fixed)).unwrap();
+            bus.graphics("circfill", &[3, 3, radius, 7].map(fixed))
+                .unwrap();
+            for y in 0i32..7 {
+                for x in 0i32..7 {
+                    let inside = (x - 3).abs() + (y - 3).abs() <= radius;
+                    let ink = if inside != inverted { 7 } else { 0 };
+                    assert_eq!(ram.nibble(ram.screen(), x, y), Some(ink));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn inverted_circle_excludes_only_pixels_inside_each_scan_width() {
     let widths = super::scan_widths(5, 7);
     for center in [-7, 1, 9, 18] {

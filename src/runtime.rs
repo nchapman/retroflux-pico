@@ -218,13 +218,17 @@ impl Frame {
     #[inline(always)]
     fn leave(&mut self) -> Answer<()> {
         let parent = self.scopes.pop().ok_or("scope underflow")?;
+        self.restore_scope(parent);
+        Ok(())
+    }
+    #[inline(always)]
+    fn restore_scope(&mut self, parent: Option<Id>) {
         while self.env != parent
             && let Some(binding) = self.locals.pop()
         {
             self.env = binding.parent;
         }
         self.env = parent;
-        Ok(())
     }
     fn unwind(&mut self, depth: usize) -> Answer<()> {
         if depth > self.scopes.len() {
