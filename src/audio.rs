@@ -284,15 +284,38 @@ impl Audio {
     pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {
         let paused = ram[0x5f2f] == 1;
         let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
-        std::array::from_fn(|_| {
-            if !paused && (0..64).contains(&self.music.pattern) {
-                self.advance_music(ram, controls[0].dt);
+        let sequencing = !paused && (0..64).contains(&self.music.pattern);
+        if sequencing {
+            self.advance_music(ram, controls[0].dt);
+        }
+        let mut idle =
+            std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(&controls[i], paused));
+        let mut block = [[0; 2]; 735];
+        if sequencing || !idle.iter().all(|&x| x) {
+            for (sample, output) in block.iter_mut().enumerate() {
+                if sample != 0 && sequencing && (0..64).contains(&self.music.pattern) {
+                    self.advance_music(ram, controls[0].dt);
+                }
+                let mut mix = 0;
+                for (i, ch) in self.channels.iter_mut().enumerate() {
+                    if idle[i] {
+                        // A new pattern can launch an idle track mid-block.
+                        if !sequencing || ch.main.id.is_none() {
+                            continue;
+                        }
+                        ch.skip_idle(sample);
+                        idle[i] = false;
+                    }
+                    mix += ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
+                }
+                *output = [mix.clamp(-32767, 32767) as i16; 2];
             }
-            let mut mix = 0;
-            for (ch, control) in self.channels.iter_mut().zip(&controls) {
-                mix += ch.sample(ram, control, &self.music, &mut self.noise, paused);
+        }
+        for (ch, idle) in self.channels.iter_mut().zip(idle) {
+            if idle {
+                ch.skip_idle(block.len());
             }
-            [mix.clamp(-32767, 32767) as i16; 2]
-        })
+        }
+        block
     }
 }

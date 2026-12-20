@@ -63,11 +63,11 @@ pub(crate) fn format(bits: i32) -> String {
     text
 }
 
-fn multiply(a: i32, b: i32) -> i32 {
+pub(crate) fn multiply(a: i32, b: i32) -> i32 {
     ((i64::from(a) * i64::from(b)) >> 16) as i32
 }
 
-fn divide(a: i32, b: i32) -> i32 {
+pub(crate) fn divide(a: i32, b: i32) -> i32 {
     // Only division by one preserves MIN; negative overflow saturates one bit above it.
     if b == ONE {
         return a;

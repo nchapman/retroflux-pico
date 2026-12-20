@@ -12,7 +12,7 @@ impl Vm {
         // emojiconversion.cpp console byte order, and the numeric constants
         // installed by create_sandbox before executing cartridge code.
         for (n, key) in [0x8b, 0x91, 0x94, 0x83, 0x8e, 0x97].into_iter().enumerate() {
-            self.set(&globals, Value::Bytes(vec![key]), Value::int(n as i32))?;
+            self.set(&globals, Value::string(vec![key]), Value::int(n as i32))?;
         }
         for (key, pattern) in [
             (0x80, 0),
@@ -38,12 +38,16 @@ impl Vm {
         ] {
             self.set(
                 &globals,
-                Value::Bytes(vec![key]),
+                Value::string(vec![key]),
                 Value::Num((pattern << 16) | if pattern == 0 { 0 } else { 0x8000 }),
             )?;
         }
         for name in BUILTINS.split_whitespace() {
-            self.set(&globals, Value::name(name), Value::Native(name.into()))?;
+            self.set(
+                &globals,
+                Value::name(name),
+                Value::Native(name.to_owned().into()),
+            )?;
         }
         for (name, functions) in [
             ("string", "char byte len sub lower upper reverse rep"),
@@ -61,7 +65,7 @@ impl Vm {
                     "remove" => "deli".into(),
                     _ => format!("{name}.{method}"),
                 };
-                self.set(&t, Value::name(method), Value::Native(native))?;
+                self.set(&t, Value::name(method), Value::Native(native.into()))?;
             }
             self.set(&globals, Value::name(name), t)?;
         }
@@ -106,7 +110,7 @@ impl Vm {
                 if s.len() > 1 << 20 {
                     return Err("string too large".into());
                 }
-                Value::Bytes(s)
+                Value::string(s)
             }
             _ => Value::Num(
                 fixed::binary(op, a.number(), b.number())
@@ -124,7 +128,11 @@ impl Vm {
             "cls" => 8198,
             "map" | "mapdraw" | "sspr" | "memcpy" | "memset" | "reload" => 8192,
             "rectfill" | "circfill" | "spr" | "line" | "rect" | "circ" | "tline" => 128,
-            "print" => args.first().map_or(0, |v| v.bytes().len() * 8),
+            "print" => match args.first() {
+                Some(Value::Bytes(bytes)) => bytes.len() * 8,
+                Some(v) => v.bytes().len() * 8,
+                None => 0,
+            },
             _ => 1,
         })?;
         let a = args.first().unwrap_or(&Value::Nil);
@@ -145,7 +153,10 @@ impl Vm {
                 let Value::Table(id) = a else {
                     return Err("expected table for next".into());
                 };
-                return Ok(self.data(*id)?.next(b));
+                return Ok(self
+                    .data(*id)?
+                    .next(b)
+                    .map_or_else(|| vec![Value::Nil], |(k, v)| vec![k, v]));
             }
             "rawget" => match a {
                 Value::Table(id) => self.raw(*id, b)?,
@@ -187,15 +198,21 @@ impl Vm {
                 return Ok(vec![]);
             }
             _ => {
-                if let Some(values) = self.string_call(name, args)? {
+                if (matches!(
+                    name,
+                    "sub"
+                        | "chr"
+                        | "ord"
+                        | "split"
+                        | "tostr"
+                        | "tonum"
+                        | "type"
+                        | "select"
+                        | "tostring"
+                ) || name.starts_with("string."))
+                    && let Some(values) = self.string_call(name, args)?
+                {
                     return Ok(values);
-                }
-                let mut numbers = [0; 3];
-                for (dest, arg) in numbers.iter_mut().zip(args) {
-                    *dest = arg.number();
-                }
-                if let Some(n) = fixed::math(name, &numbers[..args.len().min(3)]) {
-                    return Ok(vec![Value::Num(n)]);
                 }
                 return devices.call(name, args);
             }

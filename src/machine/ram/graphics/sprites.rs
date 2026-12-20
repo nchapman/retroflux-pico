@@ -1,6 +1,28 @@
 use super::{Args, Bus, DRAW, Ram, one};
 
+// No framebuffer bank overlaps the draw registers. Snapshot them once per
+// operation (including a whole map), but always sample sheet and map RAM live.
+struct BlitState {
+    camera: [i32; 2],
+    clip: [i32; 4],
+    sheet: usize,
+    screen: usize,
+    palette: [u8; 16],
+    mask: u8,
+}
+
 impl Ram {
+    fn blit_state(&self) -> BlitState {
+        BlitState {
+            camera: self.camera_xy(),
+            clip: self.bounds(),
+            sheet: self.sheet(),
+            screen: self.screen(),
+            palette: std::array::from_fn(|i| self.0[DRAW + i]),
+            mask: self.0[0x5f5e],
+        }
+    }
+
     fn sheet(&self) -> usize {
         match self.0[0x5f54] {
             page @ (0x60 | 0x80..=0xe0) => usize::from(page) << 8,
@@ -22,17 +44,39 @@ impl Ram {
         [width, size / width]
     }
 
+    pub(crate) fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32 {
+        let n = match name {
+            "mget" => self
+                .cell(a / 65536, b / 65536)
+                .map_or(0, |addr| self.0[addr]),
+            "sget" => self
+                .nibble(self.sheet(), (a / 65536) & 255, (b / 65536) & 255)
+                .unwrap_or(0),
+            "pget" => {
+                let [cx, cy] = self.camera_xy();
+                self.nibble(self.screen(), (a >> 16) - cx, (b >> 16) - cy)
+                    .unwrap_or(0)
+            }
+            _ => unreachable!("non-sampling graphics call"),
+        };
+        i32::from(n) << 16
+    }
+
     fn cell(&self, x: i32, y: i32) -> Option<usize> {
         let [w, h] = self.map_size();
         if !(0..w).contains(&x) || !(0..h).contains(&y) {
             return None;
         }
         let offset = (y * w + x) as usize;
-        Some(match self.0[0x5f56] {
+        Some(self.map_address(offset))
+    }
+
+    fn map_address(&self, offset: usize) -> usize {
+        match self.0[0x5f56] {
             page @ 0x80.. => (usize::from(page) << 8) + offset,
             _ if offset < 4096 => 0x2000 + offset,
             _ => offset, // shared with the bottom half of the sheet
-        })
+        }
     }
 }
 
@@ -96,13 +140,19 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                     if a.flag(5) {
                         self.flipped_spr(src, [y, a.trunc(2)], a.flag(6));
                     } else {
-                        self.blit(src, [y, a.trunc(2), w, h], [false, a.flag(6)]);
+                        self.blit(
+                            &self.ram.blit_state(),
+                            src,
+                            [y, a.trunc(2), w, h],
+                            [false, a.flag(6)],
+                        );
                     }
                 }
             }
             "sspr" if argc >= 6 => {
                 let (w, h) = (a.trunc(2), a.trunc(3));
                 self.blit(
+                    &self.ram.blit_state(),
                     [x, y, w, h],
                     [a.trunc(4), a.trunc(5), a.trunc_or(6, w), a.trunc_or(7, h)],
                     [a.flag(8), a.flag(9)],
@@ -114,20 +164,23 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     }
 
     fn draw_map(&mut self, a: &Args<'_>) {
-        let [cx, cy] = self.ram.camera_xy();
-        let [l, t, r, b] = self.ram.bounds();
+        let state = self.ram.blit_state();
+        let [cx, cy] = state.camera;
+        let [l, t, r, b] = state.clip;
         let [w, h] = self.ram.map_size();
+        let (mx, my) = (a.trunc(0), a.trunc(1));
         let (sx, sy) = (a.trunc(2), a.trunc(3));
         let layer = a.trunc(6) as u8;
         // Restrict to intersecting tiles before iterating even if the caller
         // asks for a 32767 x 32767 tile map.
         let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.trunc_or(4, w));
         let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.trunc_or(5, h));
+        let cols = cols.start.max(-mx)..cols.end.min(w - mx);
+        let rows = rows.start.max(-my)..rows.end.min(h - my);
         for j in rows {
             for i in cols.clone() {
-                let Some(addr) = self.ram.cell(a.trunc(0) + i, a.trunc(1) + j) else {
-                    continue;
-                };
+                // Fetch each cell live: the destination can overlap map RAM.
+                let addr = self.ram.map_address(((my + j) * w + mx + i) as usize);
                 let tile = self.ram.0[addr];
                 if tile == 0 || (layer != 0 && self.ram.0[0x3000 + usize::from(tile)] & layer == 0)
                 {
@@ -135,6 +188,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 }
                 let n = i32::from(tile);
                 self.blit(
+                    &state,
                     [n % 16 * 8, n / 16 * 8, 8, 8],
                     [sx + i * 8, sy + j * 8, 8, 8],
                     [false; 2],
@@ -147,11 +201,12 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     // pixels. spr starts on a byte boundary even after a flipped left clip.
     fn flipped_spr(&mut self, src: [i32; 4], dst: [i32; 2], flip_y: bool) {
         let [sx, sy, w, h] = src;
-        let [cx, cy] = self.ram.camera_xy();
-        let [l, t, r, b] = self.ram.bounds();
+        let state = self.ram.blit_state();
+        let [cx, cy] = state.camera;
+        let [l, t, r, b] = state.clip;
         let (dx, dy) = (dst[0] - cx, dst[1] - cy);
         let end = r.min(dx + w);
-        let sheet = self.ram.sheet();
+        let sheet = state.sheet;
         for y in t.max(dy)..b.min(dy + h) {
             let v = sy + if flip_y { h - 1 - (y - dy) } else { y - dy };
             if !(0..128).contains(&v) {
@@ -166,18 +221,18 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 }
                 let pair = self.ram.0[sheet + (v * 64 + u / 2) as usize];
                 // An odd final pair still writes its low nibble past the clip.
-                self.sprite_pixel(x + 1, y, pair & 15);
+                self.sprite_pixel(&state, x + 1, y, pair & 15);
                 if x + 1 < end {
-                    self.sprite_pixel(x, y, pair >> 4);
+                    self.sprite_pixel(&state, x, y, pair >> 4);
                 }
                 x += 2;
             }
         }
     }
 
-    fn blit(&mut self, src: [i32; 4], dst: [i32; 4], flip: [bool; 2]) {
-        let [cx, cy] = self.ram.camera_xy();
-        let [l, t, r, b] = self.ram.bounds();
+    fn blit(&mut self, state: &BlitState, src: [i32; 4], dst: [i32; 4], flip: [bool; 2]) {
+        let [cx, cy] = state.camera;
+        let [l, t, r, b] = state.clip;
         let [sx, sy, sw, sh] = src;
         let [dx, dy, dw, dh] = dst;
         if dw == 0 || dh == 0 {
@@ -185,29 +240,100 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let x0 = dx - cx + dw.min(0);
         let y0 = dy - cy + dh.min(0);
+        let left = l.max(x0);
+        let right = r.min(x0 + dw.abs());
+        let top = t.max(y0);
+        let bottom = b.min(y0 + dh.abs());
+        if left >= right || top >= bottom {
+            return;
+        }
+        let sheet = state.sheet;
+        let screen = state.screen;
+        // A packed read must not hide a write to the next source pixel.
+        if !flip[0] && sw == dw && dw > 0 && sh == dh && dh > 0 && sheet.abs_diff(screen) >= 8192 {
+            let u = sx - x0;
+            let start = left.max(-u);
+            let end = right.min(128 - u);
+            if start >= end {
+                return;
+            }
+            for y in top..bottom {
+                let v = sy + if flip[1] { dh - 1 - (y - y0) } else { y - y0 };
+                if (0..128).contains(&v) {
+                    self.blit_row(
+                        state,
+                        sheet + v as usize * 64,
+                        screen + y as usize * 64,
+                        (start + u) as usize,
+                        start as usize,
+                        (end - start) as usize,
+                    );
+                }
+            }
+            return;
+        }
         let sample_x = sampler(sx, sw, dw, flip[0]);
         let sample_y = sampler(sy, sh, dh, flip[1]);
-        let sheet = self.ram.sheet();
-        for y in t.max(y0)..b.min(y0 + dh.abs()) {
+        for y in top..bottom {
             let v = sample_y(y - y0);
-            for x in l.max(x0)..r.min(x0 + dw.abs()) {
+            for x in left..right {
                 if let Some(color) = self.ram.nibble(sheet, sample_x(x - x0), v) {
-                    self.sprite_pixel(x, y, color);
+                    self.sprite_pixel(state, x, y, color);
                 }
             }
         }
     }
 
+    // Align destination pairs. Odd source alignment joins adjacent bytes.
+    fn blit_row(
+        &mut self,
+        state: &BlitState,
+        src: usize,
+        dst: usize,
+        mut u: usize,
+        x: usize,
+        width: usize,
+    ) {
+        let mut addr = dst + x / 2;
+        let end = u + width;
+        if x & 1 != 0 {
+            let color = (self.ram.0[src + u / 2] >> (4 * (u & 1))) & 15;
+            self.sprite_nibble(state, addr, 4, color);
+            addr += 1;
+            u += 1;
+        }
+        while u + 1 < end {
+            let i = src + u / 2;
+            let mut pair = self.ram.0[i];
+            if u & 1 != 0 {
+                pair = (pair >> 4) | (self.ram.0[i + 1] << 4);
+            }
+            self.sprite_nibble(state, addr, 0, pair & 15);
+            self.sprite_nibble(state, addr, 4, pair >> 4);
+            addr += 1;
+            u += 2;
+        }
+        if u < end {
+            let color = (self.ram.0[src + u / 2] >> (4 * (u & 1))) & 15;
+            self.sprite_nibble(state, addr, 0, color);
+        }
+    }
+
     // Unlike pen primitives, sprites observe transparency and ignore fillp.
-    fn sprite_pixel(&mut self, x: i32, y: i32, color: u8) {
-        let mapped = self.ram.0[DRAW + usize::from(color)];
+    fn sprite_pixel(&mut self, state: &BlitState, x: i32, y: i32, color: u8) {
+        // COMBINED_IDX uses OR, which matters for a trailing write at x=128.
+        let addr = state.screen + ((y << 6) | (x >> 1)) as usize;
+        let shift = (x & 1) * 4;
+        self.sprite_nibble(state, addr, shift, color);
+    }
+
+    #[inline]
+    fn sprite_nibble(&mut self, state: &BlitState, addr: usize, shift: i32, color: u8) {
+        let mask = state.mask;
+        let mapped = state.palette[usize::from(color)];
         if mapped > 15 {
             return;
         }
-        // COMBINED_IDX uses OR, which matters for a trailing write at x=128.
-        let addr = self.ram.screen() + ((y << 6) | (x >> 1)) as usize;
-        let shift = (x & 1) * 4;
-        let mask = self.ram.0[0x5f5e];
         let keep = self.ram.0[addr] & !((mask & 15) << shift);
         self.write(addr, keep | ((mapped & mask & (mask >> 4)) << shift));
     }
@@ -233,11 +359,12 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     // FAKE-08's Zepto-8-derived tline samples the original sheet, not the
     // selected sprite bank. Texture units are map cells, not sheet pixels.
     pub(super) fn texture_line(&mut self, a: &Args<'_>) {
-        let [l, t, r, b] = self.ram.bounds();
+        let state = self.ram.blit_state();
+        let [l, t, r, b] = state.clip;
         if a.0.len() < 6 || l >= r || t >= b {
             return;
         }
-        let [cx, cy] = self.ram.camera_xy();
+        let [cx, cy] = state.camera;
         let (x0, y0) = (a.int(0) - cx, a.int(1) - cy);
         let (dx, dy) = (a.int(2) - a.int(0), a.int(3) - a.int(1));
         let steep = dy.abs() > dx.abs();
@@ -291,7 +418,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             let sx = index % 16 * 8 + ((uv[0] >> 13) & 7);
             let sy = index / 16 * 8 + ((uv[1] >> 13) & 7);
             if let Some(color) = self.ram.nibble(0, sx, sy) {
-                self.sprite_pixel(x, y, color);
+                self.sprite_pixel(&state, x, y, color);
             }
         }
     }

@@ -38,6 +38,7 @@ pub(super) struct Voice {
 }
 
 impl Voice {
+    #[inline]
     pub fn silent(&self) -> Self {
         Self {
             phase: self.phase,
@@ -47,10 +48,12 @@ impl Voice {
         }
     }
 
+    #[inline]
     pub fn advance(&mut self, dt: f64) {
         self.phase += (f64::from(self.frequency) * dt) as f32;
     }
 
+    #[inline]
     pub fn changed(&self, old: &Self) -> bool {
         self.instrument != old.instrument
             || (self.volume - old.volume).abs() > 0.1
@@ -102,13 +105,14 @@ impl Voice {
                 }
             }
             1 => tilted(if buzz { 0.975 } else { 0.875 }) * 0.5,
+            2 if !buzz => 0.653 * saw,
             2 => {
                 let bias = if (p % 2.0 - 1.0).abs() < 0.5 {
                     0.085
                 } else {
                     0.0
                 };
-                0.653 * if buzz { saw.mul_add(0.83, -bias) } else { saw }
+                0.653 * saw.mul_add(0.83, -bias)
             }
             3 | 4 => {
                 let duty = match (self.instrument, buzz) {
@@ -162,6 +166,7 @@ impl Voice {
         }
     }
 
+    #[inline]
     pub fn sends(&self) -> [f32; 4] {
         let echo = self.filters / 24 % 3;
         let damp = self.filters / 72 % 3;
@@ -183,6 +188,7 @@ struct Filter {
 }
 
 impl Filter {
+    #[inline]
     fn apply(&mut self, x: f32, [b0, b1, b2, a1, a2]: [f32; 5]) -> f32 {
         let [x1, x2] = self.inputs;
         let [y1, y2] = self.outputs;
@@ -221,6 +227,28 @@ impl Default for Effects {
 }
 
 impl Effects {
+    // A quiet filter may retain a nonzero subnormal indefinitely. Only skip
+    // if one silent step leaves both histories bit-identical and emits zero PCM.
+    pub fn settled(&self, forced: [bool; 4]) -> bool {
+        let mut signal = 0.0;
+        for (n, filter) in self.filters.iter().enumerate() {
+            let mut next = filter.clone();
+            let wet = next.apply(signal, SHELVES[n]);
+            if next.inputs.map(f32::to_bits) != filter.inputs.map(f32::to_bits)
+                || next.outputs.map(f32::to_bits) != filter.outputs.map(f32::to_bits)
+            {
+                return false;
+            }
+            signal = blend(signal, wet, f32::from(forced[n + 2]));
+        }
+        signal.abs() < f32::MIN_POSITIVE && self.delay.iter().all(|x| x.to_bits() == 0)
+    }
+
+    pub fn skip(&mut self, samples: usize) {
+        self.cursor = (self.cursor % 732 + samples) % 732;
+    }
+
+    #[inline]
     pub fn process(&mut self, mut signal: f32, sends: [f32; 4]) -> f32 {
         // Both echo taps store the same wet signal, so share a delay line.
         let i = self.cursor % 732;

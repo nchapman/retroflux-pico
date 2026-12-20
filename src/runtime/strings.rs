@@ -29,9 +29,9 @@ impl Vm {
                 if byte {
                     return Ok(Some(byte_values(slice)?));
                 }
-                Value::Bytes(slice.to_vec())
+                Value::string(slice.to_vec())
             }
-            "chr" => Value::Bytes(
+            "chr" => Value::string(
                 args.iter()
                     .take(8192)
                     .map(|v| (v.number() >> 16) as u8)
@@ -55,7 +55,7 @@ impl Vm {
             "tostr" => tostr(first, args.get(1))?,
             "tonum" => return Ok(Some(tonum(first, args.get(1)).into_iter().collect())),
             "type" => match first {
-                Some(v) => Value::Bytes(kind(v).into()),
+                Some(v) => Value::string(kind(v).into()),
                 None => return Ok(Some(Vec::new())),
             },
             "select" => return Ok(Some(select(args)?)),
@@ -66,12 +66,12 @@ impl Vm {
                 for arg in args {
                     out.push(u8::try_from(integer(Some(arg))?).map_err(|_| "byte out of range")?);
                 }
-                Value::Bytes(out)
+                Value::string(out)
             }
             "string.len" => Value::int(string(first)?.len() as i32),
-            "string.lower" => Value::Bytes(string(first)?.to_ascii_lowercase()),
-            "string.upper" => Value::Bytes(string(first)?.to_ascii_uppercase()),
-            "string.reverse" => Value::Bytes(string(first)?.iter().rev().copied().collect()),
+            "string.lower" => Value::string(string(first)?.to_ascii_lowercase()),
+            "string.upper" => Value::string(string(first)?.to_ascii_uppercase()),
+            "string.reverse" => Value::string(string(first)?.iter().rev().copied().collect()),
             "string.rep" => {
                 let sep = match args.get(2) {
                     None | Some(Value::Nil) => Cow::Borrowed(&[][..]),
@@ -169,7 +169,7 @@ fn split(
         let number = if convert { fixed::parse(part) } else { None };
         store(
             index,
-            number.map_or_else(|| Value::Bytes(part.to_vec()), Value::Num),
+            number.map_or_else(|| Value::string(part.to_vec()), Value::Num),
         )
     };
     // Numeric strings are widths too; otherwise only the first byte matters.
@@ -209,11 +209,11 @@ fn lua_string(value: &Value) -> Result<Value, String> {
         Value::Nil => b"nil".to_vec(),
         Value::Bytes(s) => {
             check_size(s.len())?;
-            s.clone()
+            return Ok(value.clone());
         }
         _ => value.bytes(),
     };
-    Ok(Value::Bytes(bytes))
+    Ok(Value::string(bytes))
 }
 
 fn tostr(value: Option<&Value>, flags: Option<&Value>) -> Result<Value, String> {
@@ -235,7 +235,7 @@ fn tostr(value: Option<&Value>, flags: Option<&Value>) -> Result<Value, String> 
         }
         Some(v) => format!("[{}]", kind(v)),
     };
-    Ok(Value::Bytes(text.into_bytes()))
+    Ok(Value::string(text.into_bytes()))
 }
 
 fn tonum(value: Option<&Value>, flags: Option<&Value>) -> Option<Value> {
@@ -319,7 +319,7 @@ fn repeat(bytes: &[u8], count: i32, sep: &[u8]) -> Result<Value, String> {
         }
         out.extend_from_slice(bytes);
     }
-    Ok(Value::Bytes(out))
+    Ok(Value::string(out))
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ mod tests {
     use super::*;
 
     fn bytes(s: &[u8]) -> Value {
-        Value::Bytes(s.to_vec())
+        Value::string(s.to_vec())
     }
 
     #[test]

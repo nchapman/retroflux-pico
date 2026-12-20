@@ -58,12 +58,14 @@ impl Ram {
             let rgb = COLORS[usize::from((entry & 15) | ((entry & 128) >> 3))];
             (((rgb >> 8) & 0xf800) | ((rgb >> 5) & 0x7e0) | ((rgb >> 3) & 31)) as u16
         });
-        std::array::from_fn(|y| {
-            std::array::from_fn(|x| {
-                let packed = self.0[base + y * 64 + x / 2];
-                palette[usize::from((packed >> (4 * (x & 1))) & 15)]
-            })
-        })
+        // Rebuild from the live display registers, then expand each byte once.
+        let pairs: [[u16; 2]; 256] = std::array::from_fn(|i| [palette[i & 15], palette[i >> 4]]);
+        let mut frame = [[0; SIZE]; SIZE];
+        let (out, _) = frame.as_flattened_mut().as_chunks_mut::<2>();
+        for (dst, &src) in out.iter_mut().zip(&self.0[base..base + 8192]) {
+            *dst = pairs[usize::from(src)];
+        }
+        frame
     }
 
     pub fn bus<F: FnMut(usize, u8, u8)>(&mut self, store: F) -> Bus<'_, F> {
@@ -84,8 +86,10 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
 
     fn clear(&mut self, color: u8) {
         let base = self.ram.screen();
-        for i in base..base + 8192 {
-            self.write(i, (color & 15) * 17);
+        let fill = (color & 15) * 17;
+        for (i, byte) in self.ram.0[base..base + 8192].iter_mut().enumerate() {
+            let before = std::mem::replace(byte, fill);
+            (self.store)(base + i, before, fill);
         }
         for (i, value) in [0, 0, 128, 128].into_iter().enumerate() {
             self.write(0x5f20 + i, value);

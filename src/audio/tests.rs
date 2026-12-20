@@ -149,3 +149,71 @@ fn pattern_flags_loop_to_start_then_stop() {
     assert_eq!(stat(&mut a, &ram, 24), -1);
     assert_eq!(stat(&mut a, &ram, 25), -1);
 }
+
+// Keep the scalar mixer as an oracle for both PCM and serialized device state.
+fn check_block(audio: &mut Audio, ram: &[u8]) {
+    let mut reference = audio.clone();
+    let paused = ram[0x5f2f] == 1;
+    let controls = std::array::from_fn::<_, 4, _>(|i| super::channel::Controls::read(ram, i));
+    let expected: [[i16; 2]; 735] = std::array::from_fn(|_| {
+        if !paused && (0..64).contains(&reference.music.pattern) {
+            reference.advance_music(ram, controls[0].dt);
+        }
+        let mut mix = 0;
+        for (ch, control) in reference.channels.iter_mut().zip(&controls) {
+            mix += ch.sample(ram, control, &reference.music, &mut reference.noise, paused);
+        }
+        [mix.clamp(-32767, 32767) as i16; 2]
+    });
+    assert_eq!(audio.render(ram), expected);
+    let actual = serde_json::to_string(audio).unwrap();
+    let expected = serde_json::to_string(&reference).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn idle_blocks_preserve_delay_phase_noise_and_filter_tails() {
+    let mut ram = square();
+    let mut audio = Audio::default();
+    check_block(&mut audio, &ram);
+    ram[SOUND..SOUND + 2].copy_from_slice(&[33 | 128, 15]);
+    audio.call(&ram, "sfx", &[]);
+    check_block(&mut audio, &ram);
+    ram[0x5f2f] = 1;
+    ram[0x5f41] = 0x10;
+    ram[0x5f43] = 0xff;
+    check_block(&mut audio, &ram);
+    ram[0x5f41] = 0;
+    for _ in 0..5 {
+        check_block(&mut audio, &ram);
+    }
+    audio = serde_json::from_slice(&serde_json::to_vec(&audio).unwrap()).unwrap();
+    check_block(&mut audio, &ram);
+    ram[0x5f2f] = 0;
+    check_block(&mut audio, &ram);
+}
+
+#[test]
+fn pattern_change_wakes_idle_channel_mid_block() {
+    let mut ram = square();
+    ram[SONG..SONG + 8].copy_from_slice(&[0, 64, 64, 64, 64, 0, 64, 64]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 3, 0]);
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[]);
+    check_block(&mut audio, &ram);
+    assert_eq!(audio.stat(17), Some(0));
+    check_block(&mut audio, &ram);
+}
+
+#[test]
+fn pause_preserves_unplayed_note_and_stop_clears_it_on_idle() {
+    let mut ram = square();
+    let mut audio = Audio::default();
+    audio.call(&ram, "sfx", &[]);
+    ram[0x5f2f] = 1;
+    check_block(&mut audio, &ram);
+    audio.call(&ram, "sfx", &[-ONE]);
+    check_block(&mut audio, &ram);
+    ram[0x5f2f] = 0;
+    check_block(&mut audio, &ram);
+}

@@ -34,6 +34,44 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
     }
 
+    fn horizontal_span(&mut self, columns: std::ops::Range<i32>, y: i32, pen: u8) {
+        let [cx, cy] = self.ram.camera_xy();
+        let [_, top, _, bottom] = self.ram.bounds();
+        let y = y - cy;
+        let start = (columns.start - cx).max(0);
+        let end = (columns.end - cx).min(128);
+        if start >= end || !(top..bottom).contains(&y) {
+            return;
+        }
+        if self.ram.word(0x5f31) != 0 || self.ram.0[0x5f5e] != 255 {
+            for x in start..end {
+                self.paint(x, y, pen);
+            }
+            return;
+        }
+
+        let ink = self.ram.0[super::DRAW + usize::from(pen & 15)] & 15;
+        let row = self.ram.screen() + y as usize * 64;
+        if start & 1 != 0 {
+            let addr = row + start as usize / 2;
+            self.write(addr, (self.ram.0[addr] & 15) | (ink << 4));
+        }
+        let first = row + (start as usize).div_ceil(2);
+        let last = row + end as usize / 2;
+        for (i, byte) in self.ram.0[first..last].iter_mut().enumerate() {
+            // The unobserved loop reduces to a byte fill. A watch still sees
+            // the low nibble change before the high one, even for equal ink.
+            let low = (*byte & 0xf0) | ink;
+            let before = std::mem::replace(byte, low);
+            (self.store)(first + i, before, low);
+            *byte = ink * 17;
+            (self.store)(first + i, low, *byte);
+        }
+        if end & 1 != 0 {
+            self.write(last, (self.ram.0[last] & 0xf0) | ink);
+        }
+    }
+
     fn choose_pen(&mut self, a: &Args<'_>, index: usize) -> u8 {
         if a.0.len() > index {
             self.write(PEN, a.trunc(index) as u8);
@@ -76,9 +114,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             return;
         }
         if y0 == y1 {
-            for x in span(x0.min(x1), x0.max(x1), l, r) {
-                self.horizontal_pixel(x, y0, pen);
-            }
+            self.horizontal_span(span(x0.min(x1), x0.max(x1), l, r), y0, pen);
             return;
         }
         // Evaluate Bresenham's minor coordinate directly. Clipping the major
@@ -112,9 +148,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         let columns = span(x0, x1, l, r);
         if filled {
             for y in y0.max(t)..b.min(y1 + 1) {
-                for x in columns.clone() {
-                    self.horizontal_pixel(x, y, pen);
-                }
+                self.horizontal_span(columns.clone(), y, pen);
             }
         } else {
             for x in columns {
@@ -156,22 +190,17 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             let widths = scan_widths(radius, cy - t);
             for y in t..b {
                 let w = widths[(y - t) as usize];
-                let columns = if inverted {
-                    l..r
+                if inverted && w < 0 {
+                    self.horizontal_span(l..r, y, pen);
+                } else if inverted {
+                    self.horizontal_span(l..r.min(cx - w), y, pen);
+                    self.horizontal_span(l.max(cx + w + 1)..r, y, pen);
                 } else if w > 0 {
-                    span(cx - w, cx + w, l, r)
-                } else {
+                    self.horizontal_span(span(cx - w, cx + w, l, r), y, pen);
+                } else if w == 0 && (l..r).contains(&cx) {
                     // Radius zero and the tips of radius one use individual
                     // pixels, not spans with the clip-end clamping rule.
-                    if w == 0 && (l..r).contains(&cx) {
-                        self.pixel(cx as i16, y as i16, pen);
-                    }
-                    continue;
-                };
-                for x in columns {
-                    if !inverted || (x - cx).abs() > w {
-                        self.horizontal_pixel(x, y, pen);
-                    }
+                    self.pixel(cx as i16, y as i16, pen);
                 }
             }
         } else {

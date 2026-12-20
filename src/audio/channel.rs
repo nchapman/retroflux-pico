@@ -1,3 +1,5 @@
+use std::{cell::OnceCell, sync::LazyLock};
+
 use super::{
     Music, RATE, Sound,
     synth::{Effects, Noise, Voice, blend},
@@ -8,6 +10,8 @@ pub(super) struct Controls {
     octave_down: bool,
     forced: [bool; 4],
     distort: u8,
+    // Controls live for one render block, during which sound RAM is immutable.
+    ends: [OnceCell<u8>; 64],
 }
 
 impl Controls {
@@ -25,9 +29,19 @@ impl Controls {
                 damp & bit != 0,
             ],
             distort: (clip >> index) & 0x11,
+            ends: [const { OnceCell::new() }; 64],
         }
     }
 
+    fn audible_end(&self, id: u8, sound: &Sound<'_>) -> u8 {
+        *self.ends[usize::from(id & 63)].get_or_init(|| {
+            (0..32)
+                .rfind(|n| sound.0[n * 2 + 1] & 14 != 0)
+                .map_or(0, |n| (n + 1) as u8)
+        })
+    }
+
+    #[inline]
     fn pcm(&self, signal: f32) -> i32 {
         let x = (signal.clamp(-0.99, 0.99) * 32767.99) as i32;
         let quantized = match self.distort {
@@ -50,8 +64,12 @@ pub(super) struct Cursor {
     prev_volume: f32,
 }
 
+#[inline]
 fn hz(key: u8) -> f32 {
-    440.0 * ((f32::from(key) - 33.0) / 12.0).exp2()
+    // A restored cursor's previous key can span the full byte range.
+    static HZ: LazyLock<[f32; 256]> =
+        LazyLock::new(|| std::array::from_fn(|key| 440.0 * ((key as f32 - 33.0) / 12.0).exp2()));
+    HZ[usize::from(key)]
 }
 
 struct Playback {
@@ -133,10 +151,7 @@ impl Cursor {
                 bounded = true;
             }
             if !sound.looping() {
-                let last = (0..32)
-                    .rfind(|n| sound.0[n * 2 + 1] & 14 != 0)
-                    .map_or(0, |n| n + 1);
-                end = end.min(last as f64);
+                end = end.min(f64::from(control.audible_end(id, &sound)));
             }
         }
         if bounded && self.elapsed >= end {
@@ -188,6 +203,7 @@ impl Channel {
         self.launch(id, f64::from(pos as f32), 0.0, true);
     }
 
+    #[inline]
     fn play(&mut self, ram: &[u8], control: &Controls, voice: &mut Voice) -> bool {
         let before = self.main.position;
         let play = Playback {
@@ -229,6 +245,27 @@ impl Channel {
         voice.volume *= gain;
         // A silent child can still clock the noise generator.
         true
+    }
+
+    pub fn begin_idle(&mut self, control: &Controls, paused: bool) -> bool {
+        if !paused && (self.main.id.is_some() || self.pending.is_some()) {
+            return false;
+        }
+        let silent = self.voice.silent();
+        if self.fade > 0.0 || silent.changed(&self.voice) || !self.effects.settled(control.forced) {
+            return false;
+        }
+        // The first silent sample clears note metadata but retains oscillator
+        // and noise phase. Pausing bypasses play(), including its note update.
+        self.voice = silent;
+        if !paused {
+            self.previous = (0, 0);
+        }
+        true
+    }
+
+    pub fn skip_idle(&mut self, samples: usize) {
+        self.effects.skip(samples);
     }
 
     pub fn sample(

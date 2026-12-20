@@ -73,20 +73,13 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         self.write(0x5f48, 4, b as i32);
         b.checked_rem(range as u32).unwrap_or(0) as i32
     }
+    fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32 {
+        self.bus.ram.sample_graphics(name, a, b)
+    }
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
-        let nums: Vec<i32> = args
-            .iter()
-            .enumerate()
-            .map(|(i, v)| match (name, i) {
-                ("spr", 5 | 6) | ("sspr", 8 | 9) | ("palt", 1) | ("fset", 2) => {
-                    i32::from(v.truth()) << 16
-                }
-                _ => v.number(),
-            })
-            .collect();
-        let raw = |i: usize| nums.get(i).copied().unwrap_or_default();
+        let raw = |i: usize| args.get(i).map_or(0, Value::number);
         let int = |i| raw(i) >> 16;
-        let addr = int(0) as u16 as usize;
+        let address = || int(0) as u16 as usize;
         let width = match name.as_bytes().last() {
             Some(b'4') => 4,
             Some(b'2') => 2,
@@ -94,6 +87,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         };
         let result = match name {
             "btn" | "btnp" => {
+                let addr = address();
                 let mask = if name == "btn" {
                     self.input.held
                 } else {
@@ -111,10 +105,9 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 crate::fixed::binary("/", (self.frame as i32) << 16, 60 << 16).unwrap_or(0),
             ),
             "srand" => {
-                let seed = if raw(0) == 0 {
-                    0xdeadbeefu32 as i32
-                } else {
-                    raw(0)
+                let seed = match raw(0) {
+                    0 => 0xdeadbeefu32 as i32,
+                    n => n,
                 };
                 self.write(0x5f44, 4, seed);
                 self.write(0x5f48, 4, seed ^ 0xbead29bau32 as i32);
@@ -124,6 +117,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 return Ok(vec![]);
             }
             "peek" | "peek2" | "peek4" => {
+                let addr = address();
                 let count = if args.len() < 2 {
                     1
                 } else {
@@ -134,6 +128,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                     .collect());
             }
             "poke" | "poke2" | "poke4" => {
+                let addr = address();
                 for i in 0..args.len().saturating_sub(1).clamp(1, 8192) {
                     self.write(addr + i * width, width, raw(i + 1));
                 }
@@ -142,7 +137,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             "memcpy" | "memset" | "reload" => {
                 self.transfer(
                     name,
-                    addr,
+                    address(),
                     int(1) as u16 as usize,
                     if name == "reload" && args.len() < 3 {
                         self.rom.len()
@@ -153,12 +148,12 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 return Ok(vec![]);
             }
             "cartdata" => Value::Bool(self.cartdata(args.first())),
-            "dget" => Value::Num(if addr < 64 {
-                self.read(0x5e00 + 4 * addr, 4)
-            } else {
-                0
+            "dget" => Value::Num(match address() {
+                addr @ 0..64 => self.read(0x5e00 + 4 * addr, 4),
+                _ => 0,
             }),
             "dset" => {
+                let addr = address();
                 if addr < 64 {
                     self.write(0x5e00 + 4 * addr, 4, raw(1));
                 }
@@ -166,30 +161,23 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             }
             "printh" | "menuitem" | "serial" => return Ok(vec![]),
             "print" => {
-                let s = match args.first() {
-                    Some(Value::Nil) => b"[nil]".to_vec(),
-                    Some(Value::Function(_) | Value::Native(_)) => b"[function]".to_vec(),
-                    Some(Value::Table(_) | Value::Thread(_)) | None => vec![],
-                    Some(v) => v.bytes(),
+                let formatted;
+                let text: &[u8] = match args.first() {
+                    Some(Value::Nil) => b"[nil]",
+                    Some(Value::Function(_) | Value::Native(_)) => b"[function]",
+                    Some(Value::Table(_) | Value::Thread(_)) | None => &[],
+                    Some(Value::Bytes(bytes)) => bytes,
+                    Some(v) => {
+                        formatted = v.bytes();
+                        &formatted
+                    }
                 };
-                let values = self.bus.print_text(&s, nums.get(1..).unwrap_or_default());
+                let coords = [raw(1), raw(2), raw(3)];
+                let count = args.len().saturating_sub(1).min(coords.len());
+                let values = self.bus.print_text(text, &coords[..count]);
                 return Ok(values.into_iter().map(Value::Num).collect());
             }
-            _ => {
-                if let Some(v) = self.audio.call(&self.bus.ram.0, name, &nums) {
-                    return Ok(v.into_iter().map(Value::Num).collect());
-                }
-                if let Some(v) = self.bus.graphics(name, &nums) {
-                    if matches!(name, "fget" | "palt") && args.len() == 2 {
-                        return Ok(vec![Value::Bool(v.first().is_some_and(|n| *n != 0))]);
-                    }
-                    return Ok(v.into_iter().map(Value::Num).collect());
-                }
-                if name != "stat" {
-                    return Err(format!("unsupported console API {name}"));
-                }
-                Self::status(addr)
-            }
+            _ => return self.numeric_call(name, args),
         };
         Ok(vec![result])
     }
@@ -200,7 +188,7 @@ impl<F> Console<'_, F> {
         match addr {
             0 => Value::int(1),
             1 | 2 => Value::Num(32768),
-            4 | 6 | 31 | 100 => Value::Bytes(vec![]),
+            4 | 6 | 31 | 100 => Value::string(vec![]),
             28 | 30 | 120..=122 => Value::Bool(false),
             101 => Value::Nil,
             108 => Value::int(32),
@@ -211,6 +199,48 @@ impl<F> Console<'_, F> {
     }
 }
 impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
+    fn numeric_call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
+        // Keep even a full sspr call on the stack, preserving arity for extra arguments.
+        let mut inline = [0; 10];
+        let mut extra;
+        let nums = if let Some(nums) = inline.get_mut(..args.len()) {
+            nums
+        } else {
+            extra = vec![0; args.len()];
+            extra.as_mut_slice()
+        };
+        let flags = match name {
+            "spr" => 5..7,
+            "sspr" => 8..10,
+            "palt" => 1..2,
+            "fset" => 2..3,
+            _ => 0..0,
+        };
+        for (i, (dest, arg)) in nums.iter_mut().zip(args).enumerate() {
+            *dest = if flags.contains(&i) {
+                i32::from(arg.truth()) << 16
+            } else {
+                arg.number()
+            };
+        }
+        if matches!(name, "sfx" | "music" | "stat") {
+            if let Some(v) = self.audio.call(&self.bus.ram.0, name, nums) {
+                return Ok(v.into_iter().map(Value::Num).collect());
+            }
+            if name == "stat" {
+                let addr = nums.first().copied().unwrap_or_default() >> 16;
+                return Ok(vec![Self::status(addr as u16 as usize)]);
+            }
+        }
+        let values = self
+            .bus
+            .graphics(name, nums)
+            .ok_or_else(|| format!("unsupported console API {name}"))?;
+        if matches!(name, "fget" | "palt") && args.len() == 2 {
+            return Ok(vec![Value::Bool(values.first().is_some_and(|n| *n != 0))]);
+        }
+        Ok(values.into_iter().map(Value::Num).collect())
+    }
     fn transfer(&mut self, name: &str, addr: usize, from: usize, len: usize) {
         let len = len.min(65536 - addr);
         match name {
@@ -270,7 +300,7 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
             return false;
         }
         let mut bytes = self.cart_id.to_vec();
-        bytes.extend(id);
+        bytes.extend_from_slice(id);
         let key = *blake3::hash(&bytes).as_bytes();
         *self.key = Some(key);
         if self.storage[..32] != key {

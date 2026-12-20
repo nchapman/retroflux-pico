@@ -1,6 +1,10 @@
 //! Lower guest syntax into immutable instructions. Only program counters and
 //! guest data survive a host call, never a Rust evaluation stack.
-use super::Value;
+use super::{Name, Value, dispatch::Arithmetic};
+
+fn names_of(names: &[String]) -> Vec<Name> {
+    names.iter().map(|s| Name::from(s.as_str())).collect()
+}
 use crate::syntax::{self, Expr, Stmt};
 use std::{cell::Cell, collections::BTreeMap};
 
@@ -30,7 +34,24 @@ pub(super) enum Results {
 }
 
 #[derive(Debug)]
+pub(super) enum Destination {
+    Local(usize),
+    Global(Global),
+    Field,
+}
+
+#[derive(Debug)]
 pub(super) enum Op {
+    Collect,
+    LocalField(usize),
+    LocalNumber(usize, i32, Arithmetic),
+    LocalPair(usize, usize, Arithmetic),
+    EmptyScope,
+    Exit(usize, usize),
+    MarkLocal(usize),
+    LocalKey(usize),
+    WithNumber(i32, Arithmetic),
+    WithLocal(usize, Arithmetic),
     Push(Value),
     Load(String),
     LoadLocal(usize),
@@ -42,9 +63,11 @@ pub(super) enum Op {
     Enter,
     Leave,
     Mark,
-    Bind(Vec<String>),
+    Bind(Vec<Name>),
     Assign(Vec<Option<String>>),
+    StoreMany(Vec<Destination>),
     Index(Option<String>),
+    LocalIndex,
     ReadField(Global, bool),
     ReadTarget,
     Method(String),
@@ -52,21 +75,23 @@ pub(super) enum Op {
     Field,
     Append(i32),
     Unary(String),
-    Binary(String),
+    Binary(Arithmetic, String),
     Call(Results),
     Return,
     Short(bool, usize),
     Branch(usize),
     Jump(usize, usize),
-    ForNext(String, usize),
-    IterNext(Vec<String>, usize),
+    ForNext(Name, usize),
+    IterCall,
+    IterNext(Vec<Name>, usize),
     Sample,
     Yield,
 }
 
 #[derive(Default)]
 pub(super) struct Function {
-    pub params: Vec<String>,
+    pub params: Vec<Name>,
+    pub all_iterator: bool,
     has_goto: bool,
     pub ops: Vec<Op>,
 }
@@ -104,6 +129,17 @@ impl Program {
         let mut program = Self(Vec::new());
         program.function(&[], &chunk)?;
         specialize(&mut program.0, 0, &mut vec![]);
+        // The first helper defines all; its first closure is the iterator.
+        // Mark that specific prototype, never the replaceable global binding.
+        let Some(Op::Closure(iterator)) = program.0[1]
+            .ops
+            .iter()
+            .find(|op| matches!(op, Op::Closure(_)))
+        else {
+            return Err("missing all iterator".into());
+        };
+        let iterator = *iterator;
+        program.0[iterator].all_iterator = true;
         Ok(program)
     }
 
@@ -135,7 +171,8 @@ impl Program {
             c.ops[*at] = Op::Jump(pc, to_depth);
         }
         c.program.0[index] = Function {
-            params: params.to_vec(),
+            params: names_of(params),
+            all_iterator: false,
             has_goto: !c.gotos.is_empty(),
             ops: c.ops,
         };
@@ -146,7 +183,7 @@ impl Program {
 // A closure inherits just the bindings live at its definition. Keep the
 // original code layout (including loop exit cleanup) for saved PCs. A
 // backward goto can re-execute a binding, so keep dynamic resolution there.
-fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<String>) {
+fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
     let Some((f, children)) = functions.split_first_mut() else {
         return;
     };
@@ -168,7 +205,7 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<String>)
         if locals.len() >= 1024 && matches!(f.ops[pc], Op::Load(_) | Op::Assign(_) | Op::Index(_)) {
             continue;
         }
-        let offset = |name: &str| locals.iter().rev().position(|n| n == name);
+        let offset = |name: &str| locals.iter().rev().position(|n| &**n == name);
         match &f.ops[pc] {
             Op::Closure(id) => specialize(&mut children[*id - base - 1..], *id, locals),
             Op::Enter => scopes.push(locals.len()),
@@ -196,6 +233,19 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<String>)
                     } else if offset("_ENV").is_none() {
                         f.ops[pc] = Op::StoreGlobal(Global::new(name));
                     }
+                } else if targets.len() > 1 && offset("_ENV").is_none() {
+                    f.ops[pc] = Op::StoreMany(
+                        targets
+                            .iter()
+                            .map(|target| match target {
+                                None => Destination::Field,
+                                Some(name) => offset(name).map_or_else(
+                                    || Destination::Global(Global::new(name)),
+                                    Destination::Local,
+                                ),
+                            })
+                            .collect(),
+                    );
                 }
             }
             Op::Index(name) => {
@@ -209,14 +259,45 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<String>)
                         fallback,
                     );
                 }
-                if !fallback {
-                    f.ops[pc] = Op::Index(None);
-                }
+                f.ops[pc] = if fallback {
+                    Op::LocalIndex
+                } else {
+                    Op::Index(None)
+                };
             }
             _ => (),
         }
     }
     locals.truncate(outer);
+    // Keep each trailing instruction at its original PC for branches and
+    // suspended callers. The leading load skips it only on a fast-path hit.
+    fuse_loads(&mut f.ops);
+}
+
+fn fuse_loads(ops: &mut [Op]) {
+    for pc in 1..ops.len() {
+        ops[pc - 1] = match (&ops[pc - 1], &ops[pc]) {
+            (Op::Enter, Op::Leave) => Op::EmptyScope,
+            (Op::Leave, Op::Jump(to, depth)) => Op::Exit(*to, *depth),
+            (Op::Mark, Op::LoadLocal(depth))
+                if !matches!(ops.get(pc + 1), Some(Op::ReadField(..) | Op::Binary(..))) =>
+            {
+                Op::MarkLocal(*depth)
+            }
+            (Op::LoadLocal(depth), Op::ReadField(..)) => Op::LocalField(*depth),
+            (Op::LoadLocal(depth), Op::Binary(kind, _)) => Op::WithLocal(*depth, *kind),
+            (Op::Push(Value::Num(n)), Op::Binary(kind, _)) => Op::WithNumber(*n, *kind),
+            _ => continue,
+        }
+    }
+    for pc in 1..ops.len() {
+        ops[pc - 1] = match (&ops[pc - 1], &ops[pc]) {
+            (Op::LoadLocal(a), Op::Push(_)) => Op::LocalKey(*a),
+            (Op::LoadLocal(a), Op::WithNumber(n, kind)) => Op::LocalNumber(*a, *n, *kind),
+            (Op::LoadLocal(a), Op::WithLocal(b, kind)) => Op::LocalPair(*a, *b, *kind),
+            _ => continue,
+        };
+    }
 }
 
 struct Compiler<'a> {
@@ -299,11 +380,11 @@ impl Compiler<'_> {
             match s {
                 Stmt::Local(names, values) => {
                     self.list(values)?;
-                    self.emit(Op::Bind(names.clone()));
+                    self.emit(Op::Bind(names_of(names)));
                 }
                 Stmt::LocalFunction(name, expr) => {
                     self.emit(Op::Mark);
-                    self.emit(Op::Bind(vec![name.clone()]));
+                    self.emit(Op::Bind(vec![name.as_str().into()]));
                     self.emit(Op::Mark);
                     self.expr(expr)?;
                     self.emit(Op::Assign(vec![Some(name.clone())]));
@@ -325,7 +406,7 @@ impl Compiler<'_> {
                         self.emit(Op::ReadTarget);
                     }
                     self.expr(rhs)?;
-                    self.emit(Op::Binary(op.clone()));
+                    self.emit(Op::Binary(Arithmetic::decode(op), op.clone()));
                     self.emit(Op::Assign(vec![target]));
                 }
                 Stmt::Call(e) => self.expression(e, Results::Discard)?,
@@ -383,7 +464,7 @@ impl Compiler<'_> {
                         "$end".into(),
                         "$step".into(),
                     ]));
-                    self.loop_body(None, Op::ForNext(name.clone(), 0), body)?;
+                    self.loop_body(None, Op::ForNext(name.as_str().into(), 0), body)?;
                 }
                 Stmt::ForIn(names, values, body) => {
                     self.enter();
@@ -393,7 +474,7 @@ impl Compiler<'_> {
                         "$state".into(),
                         "$key".into(),
                     ]));
-                    self.loop_body(Some("$iter"), Op::IterNext(names.clone(), 0), body)?;
+                    self.loop_body(Some("$iter"), Op::IterNext(names_of(names), 0), body)?;
                 }
                 Stmt::Break => {
                     let at = self.emit(Op::Jump(0, 0));
@@ -416,7 +497,7 @@ impl Compiler<'_> {
         let start = self.ops.len();
         self.enter();
         if let Some(iter) = iter {
-            self.emit(Op::Mark);
+            self.emit(Op::IterCall);
             self.emit(Op::Load(iter.into()));
             self.emit(Op::Mark);
             self.emit(Op::Load("$state".into()));
@@ -465,7 +546,7 @@ impl Compiler<'_> {
             Expr::Nil => Op::Push(Value::Nil),
             Expr::Bool(b) => Op::Push(Value::Bool(*b)),
             Expr::Number(n) => Op::Push(Value::Num(*n)),
-            Expr::Bytes(s) => Op::Push(Value::Bytes(s.clone())),
+            Expr::Bytes(s) => Op::Push(Value::string(s.clone())),
             Expr::Var(name) => Op::Load(name.clone()),
             Expr::Vararg => Op::Vararg(results),
             Expr::Paren(inner) => return self.expr(inner),
@@ -493,7 +574,7 @@ impl Compiler<'_> {
                     return Ok(());
                 }
                 self.expr(b)?;
-                Op::Binary(op.clone())
+                Op::Binary(Arithmetic::decode(op), op.clone())
             }
             Expr::Call(f, args) => {
                 self.expr(f)?;

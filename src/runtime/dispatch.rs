@@ -1,0 +1,630 @@
+//! Run straight through instructions that cannot change the active frame.
+//! Keep the code, stack and heap borrows across operations; hand back the
+//! first operation that needs the whole VM (e.g. a metamethod or allocation).
+use super::{Answer, Devices, Frame, Object, Op, Results, Value, Vm, fixed, handles::Handles};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Arithmetic {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Other,
+}
+impl Arithmetic {
+    pub fn decode(name: &str) -> Self {
+        match name {
+            "+" => Self::Add,
+            "-" => Self::Sub,
+            "*" => Self::Mul,
+            "/" => Self::Div,
+            "==" => Self::Eq,
+            "!=" | "~=" => Self::Ne,
+            "<" => Self::Lt,
+            "<=" => Self::Le,
+            ">" => Self::Gt,
+            ">=" => Self::Ge,
+            _ => Self::Other,
+        }
+    }
+    #[inline]
+    fn evaluate(self, a: i32, b: i32) -> Option<Value> {
+        Some(match self {
+            Self::Add => Value::Num(a.wrapping_add(b)),
+            Self::Sub => Value::Num(a.wrapping_sub(b)),
+            Self::Mul => Value::Num(fixed::multiply(a, b)),
+            Self::Div => Value::Num(fixed::divide(a, b)),
+            Self::Eq => Value::Bool(a == b),
+            Self::Ne => Value::Bool(a != b),
+            Self::Lt => Value::Bool(a < b),
+            Self::Le => Value::Bool(a <= b),
+            Self::Gt => Value::Bool(a > b),
+            Self::Ge => Value::Bool(a >= b),
+            Self::Other => return None,
+        })
+    }
+}
+
+#[inline(always)]
+pub(super) fn local_at<'a>(
+    objects: &'a mut [Object],
+    frame: &'a mut Frame,
+    depth: usize,
+) -> Answer<&'a mut Value> {
+    let n = frame.locals.len();
+    if depth < n {
+        return Ok(&mut frame.locals[n - depth - 1].value);
+    }
+    captured_at(objects, frame, depth - n)
+}
+
+#[inline(never)]
+fn captured_at<'a>(
+    objects: &'a mut [Object],
+    frame: &Frame,
+    depth: usize,
+) -> Answer<&'a mut Value> {
+    let mut id = frame
+        .locals
+        .first()
+        .map_or(frame.env, |b| b.parent)
+        .ok_or("missing local")?;
+    for _ in 0..depth {
+        let Some(Object::Local(_, _, Some(parent))) = objects.get(id) else {
+            return Err("invalid binding depth".into());
+        };
+        id = *parent;
+    }
+    let Some(Object::Local(_, slot, _)) = objects.get_mut(id) else {
+        return Err("invalid binding".into());
+    };
+    Ok(slot)
+}
+
+#[inline(always)]
+fn charge(fuel: &mut usize, units: usize) -> Answer<()> {
+    *fuel = fuel
+        .checked_sub(units)
+        .ok_or("guest instruction budget exceeded")?;
+    Ok(())
+}
+
+impl Frame {
+    #[inline(always)]
+    fn local_field(
+        &mut self,
+        depth: usize,
+        objects: &mut [Object],
+        next: Option<&Op>,
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        let t = local_at(objects, self, depth)?;
+        if let Value::Table(id) = *t
+            && let Some(Op::ReadField(key, _)) = next
+        {
+            if let Some(Object::Table(table)) = objects.get(id)
+                && let Some(v) = table.cached(key)
+            {
+                charge(fuel, 2 + key.key.bytes_len() / 16)?;
+                self.stack.push(v.clone());
+                return Ok(2);
+            }
+            self.stack.push(Value::Table(id));
+        } else {
+            charge(fuel, t.bytes_len() / 16)?;
+            let v = t.clone();
+            self.stack.push(v);
+        }
+        Ok(0)
+    }
+    #[inline(always)]
+    fn combine(&mut self, kind: Arithmetic, rhs: i32, fuel: &mut usize) -> Answer<usize> {
+        if let Some(slot @ Value::Num(_)) = self.stack.last_mut()
+            && let Some(v) = kind.evaluate(slot.number(), rhs)
+        {
+            if self.stack.len() > 65535 {
+                return Err("guest stack limit".into());
+            }
+            charge(fuel, 1)?;
+            *self.stack.last_mut().ok_or("missing operand")? = v;
+            Ok(1)
+        } else {
+            self.stack.push(Value::Num(rhs));
+            Ok(0)
+        }
+    }
+    #[inline]
+    fn direct(
+        &mut self,
+        results: Results,
+        fuel: &mut usize,
+        devices: &mut impl Devices,
+    ) -> Answer<bool> {
+        let start = *self.marks.last().ok_or("missing argument mark")?;
+        if start == 0 || start > self.stack.len() {
+            return Err("invalid argument mark".into());
+        }
+        let Value::Native(name) = &self.stack[start - 1] else {
+            return Ok(false);
+        };
+        let args = &self.stack[start..];
+        if let Some(v) = Vm::scalar(name, args, devices) {
+            charge(fuel, args.len() + 1)?;
+            self.stack.truncate(start - 1);
+            match results {
+                Results::Discard => (),
+                Results::Method => self.accept_index(true, v),
+                _ => self.stack.push(v),
+            }
+        } else if matches!(results, Results::Discard)
+            && matches!(
+                name.as_str(),
+                "rectfill" | "circfill" | "spr" | "line" | "rect" | "circ" | "pset" | "pal"
+            )
+            && !matches!(args.first(), Some(Value::Table(_)))
+        {
+            charge(
+                fuel,
+                args.len()
+                    + if matches!(name.as_str(), "pal" | "pset") {
+                        1
+                    } else {
+                        128
+                    },
+            )?;
+            devices.call(name, args)?;
+            self.stack.truncate(start - 1);
+        } else {
+            return Ok(false);
+        }
+        self.marks.pop();
+        Ok(true)
+    }
+
+    #[inline]
+    fn write_field(&mut self, objects: &mut [Object], fuel: &mut usize, init: bool) -> Answer<()> {
+        let v = if init { self.pop()? } else { self.single()? };
+        let k = self.pop()?;
+        let Some(Value::Table(id)) = self.stack.last() else {
+            return Err("assignment to non-table".into());
+        };
+        let Some(Object::Table(table)) = objects.get_mut(*id) else {
+            return Err("invalid table".into());
+        };
+        table.write(k, v, fuel)?;
+        if !init {
+            self.stack.pop();
+        }
+        Ok(())
+    }
+    #[inline]
+    fn fast_index(
+        &mut self,
+        op: &Op,
+        objects: &[Object],
+        fuel: &mut usize,
+        pc: &mut usize,
+    ) -> Answer<bool> {
+        match op {
+            Op::ReadTarget => {
+                let [.., Value::Table(id), key] = self.stack.as_slice() else {
+                    return Ok(false);
+                };
+                let Some(Object::Table(table)) = objects.get(*id) else {
+                    return Ok(false);
+                };
+                let Some(v) = table.get(key) else {
+                    return Ok(false);
+                };
+                self.stack.push(v.clone());
+            }
+            Op::ReadField(key, _) => {
+                let Some(Value::Table(id)) = self.stack.last() else {
+                    return Ok(false);
+                };
+                let Some(Object::Table(table)) = objects.get(*id) else {
+                    return Ok(false);
+                };
+                let Some(v) = table.cached(key) else {
+                    return Ok(false);
+                };
+                charge(fuel, 1 + key.key.bytes_len() / 16)?;
+                *pc += 1;
+                *self.stack.last_mut().ok_or("missing receiver")? = v.clone();
+            }
+            Op::LocalIndex | Op::Index(None) => {
+                let [.., Value::Table(id), Value::Num(bits)] = self.stack.as_slice() else {
+                    return Ok(false);
+                };
+                let Some(Object::Table(table)) = objects.get(*id) else {
+                    return Ok(false);
+                };
+                let Some(v) = table
+                    .array_item(*bits)
+                    .or_else(|| table.numeric_item(*bits))
+                else {
+                    return Ok(false);
+                };
+                self.stack.pop();
+                *self.stack.last_mut().ok_or("missing receiver")? = v.clone();
+            }
+
+            _ => unreachable!(),
+        }
+        Ok(true)
+    }
+
+    #[inline(always)]
+    fn mark(&mut self) -> Answer<()> {
+        if self.marks.len() >= 256 {
+            return Err("guest stack limit".into());
+        }
+        self.marks.push(self.stack.len());
+        Ok(())
+    }
+    #[inline(always)]
+    fn mark_local(&mut self, depth: usize, objects: &mut [Object], fuel: &mut usize) -> Answer<()> {
+        self.mark()?;
+        let v = local_at(objects, self, depth)?;
+        charge(fuel, 1 + v.bytes_len() / 16)?;
+        let v = v.clone();
+        self.stack.push(v);
+        Ok(())
+    }
+    #[inline(always)]
+    fn enter(&mut self) -> Answer<()> {
+        if self.scopes.len() >= 256 {
+            return Err("guest stack limit".into());
+        }
+        self.scopes.push(self.env);
+        Ok(())
+    }
+    #[inline(always)]
+    fn load_global(
+        &mut self,
+        key: &super::compiler::Global,
+        objects: &[Object],
+        fuel: &mut usize,
+    ) -> Answer<bool> {
+        let Some(Object::Table(table)) = objects.first() else {
+            return Ok(false);
+        };
+        let Some(v) = table.cached(key) else {
+            return Ok(false);
+        };
+        if let Value::Bytes(bytes) = v {
+            charge(fuel, bytes.len() / 16)?;
+        }
+        self.stack.push(v.clone());
+        Ok(true)
+    }
+    #[inline(always)]
+    fn load_local(
+        &mut self,
+        depth: usize,
+        op: &Op,
+        objects: &mut [Object],
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        let v = local_at(objects, self, depth)?;
+        if let Value::Num(n) = v
+            && let Op::WithLocal(_, kind) = op
+        {
+            let n = *n;
+            return self.combine(*kind, n, fuel);
+        }
+        if let Value::Bytes(bytes) = v {
+            charge(fuel, bytes.len() / 16)?;
+        }
+        let v = v.clone();
+        self.stack.push(v);
+        Ok(0)
+    }
+
+    #[inline]
+    fn try_binary(&mut self, kind: Arithmetic) -> bool {
+        let [.., a, b] = self.stack.as_slice() else {
+            return false;
+        };
+        let value = match (a, b) {
+            (Value::Num(a), Value::Num(b)) => {
+                let Some(value) = kind.evaluate(*a, *b) else {
+                    return false;
+                };
+                value
+            }
+            _ => match kind {
+                Arithmetic::Eq => Value::Bool(a == b),
+                Arithmetic::Ne => Value::Bool(a != b),
+                _ => return false,
+            },
+        };
+        self.stack.pop();
+        if let Some(slot) = self.stack.last_mut() {
+            *slot = value;
+        }
+        true
+    }
+    #[inline]
+    fn bind_list(
+        &mut self,
+        names: &[super::Name],
+        handles: &mut Handles,
+        fuel: &mut usize,
+    ) -> Answer<()> {
+        charge(fuel, 4 * names.len())?;
+        if let [name] = names {
+            let value = self.single()?;
+            self.bind_one(handles.reserve(), name, value);
+        } else {
+            let start = self.marks.pop().ok_or("missing binding mark")?;
+            if start > self.stack.len() {
+                return Err("invalid binding mark".into());
+            }
+            for (i, name) in names.iter().enumerate() {
+                let value = self
+                    .stack
+                    .get_mut(start + i)
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                let id = handles.reserve();
+                if id >= 131072 {
+                    return Err("guest heap limit".into());
+                }
+                self.bind_one(id, name, value);
+            }
+            self.stack.truncate(start);
+        }
+        Ok(())
+    }
+    #[inline]
+    fn for_next(
+        &mut self,
+        objects: &mut [Object],
+        name: &super::Name,
+        handles: &mut Handles,
+        fuel: &mut usize,
+    ) -> Answer<bool> {
+        // Numeric for stores index, limit, step in consecutive lexical slots.
+        let step = local_at(objects, self, 0)?.number();
+        let limit = local_at(objects, self, 1)?.number();
+        let index = local_at(objects, self, 2)?;
+        let n = index.number();
+        if matches!(index, Value::Nil) || (if step > 0 { n > limit } else { n < limit }) {
+            return Ok(false);
+        }
+        *index = n.checked_add(step).map(Value::Num).unwrap_or_default();
+        charge(fuel, 4)?;
+        self.bind_one(handles.reserve(), name, Value::Num(n));
+        Ok(true)
+    }
+    #[inline(always)]
+    fn local_arithmetic(
+        &mut self,
+        objects: &mut [Object],
+        depth: usize,
+        op: &Op,
+        kind: Arithmetic,
+        fuel: &mut usize,
+    ) -> Answer<usize> {
+        let a = local_at(objects, self, depth)?;
+        if let Value::Num(n) = *a {
+            let rhs = match op {
+                Op::LocalNumber(_, rhs, _) => Some(*rhs),
+                Op::LocalPair(_, b, _) => {
+                    if let Value::Num(rhs) = *local_at(objects, self, *b)? {
+                        Some(rhs)
+                    } else {
+                        None
+                    }
+                }
+                _ => unreachable!(),
+            };
+            if let Some(rhs) = rhs
+                && let Some(v) = kind.evaluate(n, rhs)
+            {
+                if self.stack.len() >= 65535 {
+                    return Err("guest stack limit".into());
+                }
+                charge(fuel, 2)?;
+                self.stack.push(v);
+                return Ok(2);
+            }
+            self.stack.push(Value::Num(n));
+        } else {
+            charge(fuel, a.bytes_len() / 16)?;
+            let v = a.clone();
+            self.stack.push(v);
+        }
+        Ok(0)
+    }
+    #[inline]
+    fn control(&mut self, ops: &[Op], op: &Op, fuel: &mut usize, mut pc: usize) -> Answer<usize> {
+        match op {
+            Op::EmptyScope => {
+                if self.scopes.len() >= 256 {
+                    return Err("guest stack limit".into());
+                }
+                charge(fuel, 1)?;
+                pc += 1;
+            }
+            Op::Exit(to, depth) => {
+                charge(fuel, 1)?;
+                self.leave()?;
+                self.unwind(*depth)?;
+                pc = *to;
+                if matches!(ops.get(pc), Some(Op::Enter)) {
+                    charge(fuel, 1)?;
+                    self.enter()?;
+                    pc += 1;
+                }
+            }
+            Op::Branch(to) => {
+                if !self.pop()?.truth() {
+                    pc = *to;
+                    if self.scopes.len() < 256 && matches!(ops.get(pc), Some(Op::EmptyScope)) {
+                        charge(fuel, 2)?;
+                        pc += 2;
+                    }
+                }
+            }
+            Op::Jump(to, depth) => {
+                self.unwind(*depth)?;
+                pc = *to;
+            }
+            _ => unreachable!(),
+        }
+        Ok(pc)
+    }
+    #[inline(always)]
+    fn local_key(
+        &mut self,
+        objects: &mut [Object],
+        depth: usize,
+        next: Option<&Op>,
+        fuel: &mut usize,
+    ) -> Answer<()> {
+        let Some(Op::Push(key)) = next else {
+            unreachable!()
+        };
+        let t = local_at(objects, self, depth)?;
+        charge(fuel, 1 + t.bytes_len() / 16 + key.bytes_len() / 16)?;
+        let t = t.clone();
+        self.stack.push(t);
+        self.stack.push(key.clone());
+        Ok(())
+    }
+    #[inline]
+    pub(super) fn dispatch<'a>(
+        &mut self,
+        ops: &'a [Op],
+        objects: &mut [Object],
+        budget: &mut usize,
+        devices: &mut impl Devices,
+        handles: &mut Handles,
+    ) -> Answer<&'a Op> {
+        let mut remaining = *budget;
+        let fuel = &mut remaining;
+        if self.scopes.len() > 256 || self.marks.len() > 256 {
+            return Err("guest stack limit".into());
+        }
+        let mut pc = self.pc;
+        let pending = loop {
+            let op = ops.get(pc).ok_or("invalid program counter")?;
+            if self.stack.len() > 65536 {
+                return Err("guest stack limit".into());
+            }
+            charge(fuel, 1)?;
+            pc += 1;
+            match op {
+                Op::Push(v) => {
+                    if let Value::Bytes(bytes) = v {
+                        charge(fuel, bytes.len() / 16)?;
+                    }
+                    self.stack.push(v.clone());
+                }
+                Op::LocalNumber(a, _, kind) | Op::LocalPair(a, _, kind) => {
+                    pc += self.local_arithmetic(objects, *a, op, *kind, fuel)?
+                }
+                Op::LocalField(depth) => {
+                    pc += self.local_field(*depth, objects, ops.get(pc), fuel)?
+                }
+                Op::WithNumber(n, kind) => pc += self.combine(*kind, *n, fuel)?,
+                Op::WithLocal(depth, _) | Op::LoadLocal(depth) => {
+                    pc += self.load_local(*depth, op, objects, fuel)?
+                }
+                Op::StoreLocal(depth) => *local_at(objects, self, *depth)? = self.single()?,
+                Op::LoadGlobal(key) => {
+                    if !self.load_global(key, objects, fuel)? {
+                        break op;
+                    }
+                    match ops.get(pc) {
+                        Some(Op::Mark) => {
+                            charge(fuel, 1)?;
+                            self.mark()?;
+                            pc += 1;
+                        }
+                        Some(Op::MarkLocal(depth)) => {
+                            charge(fuel, 1)?;
+                            self.mark_local(*depth, objects, fuel)?;
+                            pc += 2;
+                        }
+                        _ => (),
+                    }
+                }
+                Op::Field => self.write_field(objects, fuel, true)?,
+                Op::Assign(targets) if matches!(targets.as_slice(), [None]) => {
+                    self.write_field(objects, fuel, false)?
+                }
+                Op::ReadTarget | Op::ReadField(..) | Op::LocalIndex | Op::Index(None) => {
+                    if !self.fast_index(op, objects, fuel, &mut pc)? {
+                        break op;
+                    }
+                }
+                Op::Unary(symbol) if symbol == "-" => {
+                    let Some(Value::Num(n)) = self.stack.last_mut() else {
+                        break op;
+                    };
+                    *n = n.wrapping_neg();
+                }
+                Op::Binary(kind, _) => {
+                    if !self.try_binary(*kind) {
+                        break op;
+                    }
+                }
+                Op::Call(results) => {
+                    if !self.direct(*results, fuel, devices)? {
+                        break op;
+                    }
+                }
+                Op::Bind(names) => {
+                    self.bind_list(names, handles, fuel)?;
+                    if handles.full() {
+                        break &Op::Collect;
+                    }
+                }
+                Op::ForNext(name, to) => {
+                    if !self.for_next(objects, name, handles, fuel)? {
+                        pc = *to;
+                    }
+                    if handles.full() {
+                        break &Op::Collect;
+                    }
+                }
+                Op::EmptyScope | Op::Exit(..) | Op::Jump(..) | Op::Branch(_) => {
+                    pc = self.control(ops, op, fuel, pc)?
+                }
+                Op::LocalKey(depth) => {
+                    self.local_key(objects, *depth, ops.get(pc), fuel)?;
+                    pc += 1;
+                }
+                Op::MarkLocal(depth) => {
+                    self.mark_local(*depth, objects, fuel)?;
+                    pc += 1;
+                }
+                Op::Enter => self.enter()?,
+                Op::Leave => self.leave()?,
+                Op::Mark => self.mark()?,
+                Op::Short(truth, to) => {
+                    let v = self.stack.last().ok_or("missing operand")?;
+                    if v.truth() == *truth {
+                        charge(fuel, v.bytes_len() / 16)?;
+                        pc = *to;
+                    } else {
+                        self.stack.pop();
+                    }
+                }
+                _ => break op,
+            }
+        };
+        *budget = remaining;
+        self.pc = pc;
+        Ok(pending)
+    }
+}

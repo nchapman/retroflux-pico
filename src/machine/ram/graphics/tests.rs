@@ -213,3 +213,99 @@ fn map_and_sheet_coordinates_truncate_negative_fractions() {
         .unwrap();
     assert_eq!(r.0[0x6000], 7);
 }
+
+#[test]
+fn unscaled_blits_match_individual_samples_and_store_order() {
+    let mut initial = Ram::new(&[]);
+    for (i, byte) in initial.0[..8192].iter_mut().enumerate() {
+        *byte = (i.wrapping_mul(37) ^ (i >> 4)) as u8;
+    }
+    initial.0[0x5f03] = 0x43;
+    initial.0[0x5f06] = 11;
+    initial.0[0x5f55] = 0xe0;
+    initial.0[0xe000..].fill(0xab);
+    call(&mut initial, "camera", &[-2, 1]);
+    call(&mut initial, "clip", &[1, 2, 126, 126]);
+    for (sx, sy, dx, dy, flip, mask) in [
+        (0, 0, -4, 0, false, 255),
+        (1, 2, 0, 3, true, 255),
+        (-2, -1, 1, 4, false, 0xf3),
+        (122, 124, 119, 124, true, 0x57),
+        (1, 0, 124, 127, false, 0),
+    ] {
+        let mut actual = Ram(initial.0.clone());
+        actual.0[0x5f5e] = mask;
+        let mut expected = Ram(actual.0.clone());
+        let mut writes = Vec::new();
+        let mut samples = Vec::new();
+        actual
+            .bus(|a, b, c| writes.push((a, b, c)))
+            .graphics(
+                "sspr",
+                &[sx, sy, 9, 7, dx, dy, 9, 7, 0, flip as i32].map(fixed),
+            )
+            .unwrap();
+        // A one-texel horizontal mirror forces the general sampler.
+        let mut bus = expected.bus(|a, b, c| samples.push((a, b, c)));
+        for y in 0..7 {
+            for x in 0..9 {
+                let v = sy + if flip { 6 - y } else { y };
+                bus.graphics(
+                    "sspr",
+                    &[sx + x, v, 1, 1, dx + x, dy + y, 1, 1, 1].map(fixed),
+                )
+                .unwrap();
+            }
+        }
+        assert!(!writes.is_empty());
+        assert_eq!(writes, samples);
+        assert_eq!(actual.0, expected.0);
+    }
+}
+
+#[test]
+fn sprite_and_map_reads_observe_earlier_screen_writes() {
+    let mut r = Ram::new(&[]);
+    r.0[0x5f55] = 0;
+    r.0[..5].copy_from_slice(&[0x21, 0x43, 0x65, 0x87, 0x09]);
+    call(&mut r, "spr", &[0, 1, 0]);
+    assert_eq!(&r.0[..5], &[0x11, 0x11, 0x11, 0x11, 0x01]);
+
+    // Different page registers can still select partially overlapping banks.
+    r.0[0x5f54] = 0x80;
+    r.0[0x5f55] = 0x81;
+    r.0[0x8100] = 0x21;
+    call(&mut r, "sspr", &[0, 4, 4, 1, 1, 0]);
+    assert_eq!(&r.0[0x8100..0x8103], &[0x11, 0x11, 1]);
+
+    r.0[0x5f54] = 0;
+    r.0[0x5f55] = 0x80;
+    r.0[0x5f56] = 0x80;
+    r.0[0x8000] = 1;
+    r.0[6] = 2;
+    r.0[8] = 0x75;
+    call(&mut r, "map", &[0, 0, -2, 0, 2, 1]);
+    assert_eq!(r.0[0x8001], 2);
+    assert_eq!(r.0[0x8003], 0x75);
+}
+
+#[test]
+fn presentation_expands_all_pairs_from_selected_page_with_live_palette() {
+    let mut r = Ram::new(&[]);
+    r.0[0x5f55] = 0xe0;
+    for (i, byte) in r.0[0xe000..].iter_mut().enumerate() {
+        *byte = i as u8;
+    }
+    for bank in [0x70, 0xf0] {
+        for i in 0..16 {
+            r.0[0x5f10 + i] = bank | (15 - i as u8);
+        }
+        let frame = r.pixels();
+        for (i, &pixel) in frame.as_flattened().iter().enumerate() {
+            let ink = ((i / 2) >> (4 * (i & 1))) & 15;
+            let rgb = super::super::COLORS[usize::from(bank >> 7) * 16 + 15 - ink];
+            let expected = ((rgb >> 19) << 11) | (((rgb >> 10) & 63) << 5) | ((rgb >> 3) & 31);
+            assert_eq!(pixel, expected as u16);
+        }
+    }
+}

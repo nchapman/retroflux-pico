@@ -1,17 +1,74 @@
 //! Resumable stack machine for the console dialect. No native pointers or
 //! host callbacks are retained in the guest heap.
 mod compiler;
+mod dispatch;
+mod handles;
 mod heap;
 mod library;
 mod strings;
 use crate::fixed;
 pub(crate) use compiler::Program;
-use compiler::{Op, Results};
+use compiler::{Destination, Op, Results};
 use heap::Object;
 use serde::{Deserialize, Serialize};
 
+type Name = std::rc::Rc<str>;
 type Id = usize;
 type Answer<T> = Result<T, String>;
+
+// Short keys dominate field lookup. Cache a big-endian prefix for one-word
+// comparisons; the length distinguishes embedded and trailing NULs.
+#[derive(Debug, Deserialize)]
+#[serde(from = "Vec<u8>")]
+pub(crate) struct Bytes {
+    #[serde(skip)]
+    prefix: u64,
+    data: Vec<u8>,
+}
+impl Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.data.serialize(s)
+    }
+}
+impl From<Vec<u8>> for Bytes {
+    fn from(data: Vec<u8>) -> Self {
+        let mut word = [0; 8];
+        let len = data.len().min(8);
+        word[..len].copy_from_slice(&data[..len]);
+        Self {
+            prefix: u64::from_be_bytes(word),
+            data,
+        }
+    }
+}
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.data
+    }
+}
+impl PartialEq for Bytes {
+    #[inline]
+    fn eq(&self, rhs: &Self) -> bool {
+        self.prefix == rhs.prefix
+            && self.len() == rhs.len()
+            && (self.len() <= 8 || self.data == rhs.data)
+    }
+}
+impl Eq for Bytes {}
+impl Ord for Bytes {
+    #[inline]
+    fn cmp(&self, rhs: &Self) -> std::cmp::Ordering {
+        self.prefix
+            .cmp(&rhs.prefix)
+            .then_with(|| self.data.cmp(&rhs.data))
+    }
+}
+impl PartialOrd for Bytes {
+    fn partial_cmp(&self, rhs: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(rhs))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub(crate) enum Value {
@@ -19,10 +76,10 @@ pub(crate) enum Value {
     Nil,
     Bool(bool),
     Num(i32),
-    Bytes(Vec<u8>),
+    Bytes(std::rc::Rc<Bytes>),
     Table(Id),
     Function(Id),
-    Native(String),
+    Native(std::rc::Rc<String>),
     Thread(Id),
 }
 impl Value {
@@ -41,7 +98,7 @@ impl Value {
     }
     pub fn bytes(&self) -> Vec<u8> {
         match self {
-            Self::Bytes(s) => s.clone(),
+            Self::Bytes(s) => s.to_vec(),
             Self::Num(n) => fixed::format(*n).into_bytes(),
             Self::Bool(b) => b.to_string().into_bytes(),
             Self::Nil => b"nil".to_vec(),
@@ -58,7 +115,10 @@ impl Value {
         }
     }
     fn name(s: &str) -> Self {
-        Self::Bytes(s.chars().map(|c| c as u8).collect())
+        Self::string(s.chars().map(|c| c as u8).collect())
+    }
+    pub fn string(bytes: Vec<u8>) -> Self {
+        Self::Bytes(Bytes::from(bytes).into())
     }
 }
 
@@ -66,10 +126,22 @@ pub(crate) trait Devices {
     fn call(&mut self, name: &str, args: &[Value]) -> Answer<Vec<Value>>;
     fn sample(&mut self);
     fn random(&mut self, range: i32) -> i32;
+    fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32;
+}
+
+// Recent bindings live contiguously until a closure, dynamic name lookup,
+// suspended coroutine or collection needs the linked guest environment.
+struct Binding {
+    id: Id,
+    name: Name,
+    value: Value,
+    parent: Option<Id>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Frame {
+    #[serde(skip)]
+    locals: Vec<Binding>,
     function: usize,
     pc: usize,
     env: Option<Id>,
@@ -82,6 +154,7 @@ struct Frame {
 impl Frame {
     fn new(function: usize, env: Option<Id>, results: Results) -> Self {
         Self {
+            locals: vec![],
             function,
             pc: 0,
             env,
@@ -95,12 +168,15 @@ impl Frame {
     fn pop(&mut self) -> Answer<Value> {
         self.stack.pop().ok_or_else(|| "missing operand".into())
     }
+    #[inline(always)]
     fn single(&mut self) -> Answer<Value> {
         let start = self.marks.pop().ok_or("missing argument mark")?;
         if start > self.stack.len() {
             return Err("invalid argument mark".into());
         }
-        self.stack.truncate(start + 1);
+        if self.stack.len() > start + 1 {
+            self.stack.truncate(start + 1);
+        }
         if self.stack.len() == start {
             Ok(Value::Nil)
         } else {
@@ -138,37 +214,56 @@ impl Frame {
             Results::Many => self.stack.extend(values),
         }
     }
+    #[inline(always)]
+    fn leave(&mut self) -> Answer<()> {
+        let parent = self.scopes.pop().ok_or("scope underflow")?;
+        while self.env != parent
+            && let Some(binding) = self.locals.pop()
+        {
+            self.env = binding.parent;
+        }
+        self.env = parent;
+        Ok(())
+    }
     fn unwind(&mut self, depth: usize) -> Answer<()> {
         if depth > self.scopes.len() {
             return Err("invalid scope".into());
         }
         while self.scopes.len() > depth {
-            self.env = self.scopes.pop().flatten();
+            self.leave()?;
         }
         Ok(())
     }
 }
 
+// Calls, returns and coroutine switches transfer only the box pointer.
+// The buffers and frame header are reused together.
+type Frames = Vec<Box<Frame>>;
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Vm {
     objects: Vec<Object>,
-    free: Vec<Id>,
-    frames: Vec<Frame>,
+    free: handles::Handles,
+    frames: Frames,
     // Native coroutine resumes use the same instruction dispatcher, with a
     // boundary marking where to deliver yielded values to the caller.
     resumes: Vec<(Id, usize, Results)>,
     #[serde(skip)]
     fuel: usize,
+    // Empty buffers only: no guest handles or state survive here.
+    #[serde(skip)]
+    spare_frames: Frames,
 }
 
 impl Vm {
     pub fn new() -> Self {
         Self {
             objects: vec![Object::empty_table()],
-            free: vec![],
-            frames: vec![Frame::new(0, None, Results::Discard)],
+            free: handles::Handles::rebuild(&[Object::empty_table()]),
+            frames: vec![Box::new(Frame::new(0, None, Results::Discard))],
             resumes: vec![],
             fuel: 0,
+            spare_frames: vec![],
         }
     }
     pub fn validate(&mut self, program: &Program) -> Result<(), &'static str> {
@@ -187,18 +282,19 @@ impl Vm {
                 .is_some_and(|p| f.pc < p.ops.len())
                 && f.marks.iter().all(|&i| i <= f.stack.len())
         };
-        if !self.frames.iter().all(valid)
+        if !self.frames.iter().all(|f| valid(f))
             || self.objects.iter().any(|o| match o {
                 Object::Closure(code, _) => *code >= program.0.len(),
                 Object::Thread(Thread::Running) => true,
                 Object::Thread(Thread::Paused(frames, _)) => {
-                    frames.is_empty() || frames.len() >= 256 || !frames.iter().all(valid)
+                    frames.is_empty() || frames.len() >= 256 || !frames.iter().all(|f| valid(f))
                 }
                 _ => false,
             })
         {
             return Err("invalid suspended instruction");
         }
+        self.free = handles::Handles::rebuild(&self.objects);
         self.collect().map_err(|_| "invalid guest graph")
     }
     fn spend(&mut self, n: usize) -> Answer<()> {
@@ -211,6 +307,7 @@ impl Vm {
     fn frame(&mut self) -> Answer<&mut Frame> {
         self.frames
             .last_mut()
+            .map(Box::as_mut)
             .ok_or_else(|| "missing call frame".into())
     }
     #[inline]
@@ -229,91 +326,34 @@ impl Vm {
         // Initialization may scan the entire map or generate thousands of
         // particles in one tick. Keep work finite even for non-yielding carts.
         self.fuel = 24_000_000;
-        while let Some(frame) = self.frames.last() {
-            let (id, pc) = (frame.function, frame.pc);
-            let op = program
-                .0
-                .get(id)
-                .and_then(|f| f.ops.get(pc))
-                .ok_or("invalid program counter")?;
-            if frame.stack.len() > 65536 || frame.scopes.len() > 256 || frame.marks.len() > 256 {
-                return Err("guest stack limit".into());
-            }
-            self.spend(1)?;
-            if self.objects.len() >= 100_000 && self.free.is_empty() {
+        while !self.frames.is_empty() {
+            if self.free.full() {
                 self.collect()?;
-                if self.objects.len() >= 100_000 && self.free.len() < 4096 {
+                if self.free.low_space() {
                     return Err("guest heap limit".into());
                 }
             }
-            self.frame()?.pc += 1;
-            // Keep the common stack and binding operations in the dispatch
-            // loop; calls and table construction have much larger stack frames.
-            match op {
-                Op::Push(v) => self.push(v.clone())?,
-                Op::Binary(op) => self.apply_binary(program, op)?,
-                Op::LoadLocal(depth) => {
-                    let id = self.local_at(*depth)?;
-                    let Some(Object::Local(_, v, _)) = self.objects.get(id) else {
-                        return Err("invalid binding".into());
-                    };
-                    self.push(v.clone())?;
-                }
-                Op::StoreLocal(depth) => {
-                    let id = self.local_at(*depth)?;
-                    let v = self.frame()?.single()?;
-                    let Some(Object::Local(_, slot, _)) = self.objects.get_mut(id) else {
-                        return Err("invalid binding".into());
-                    };
-                    *slot = v;
-                }
-                Op::ReadField(field, fallback) => {
-                    self.spend(1 + field.key.bytes_len() / 16)?;
-                    self.frame()?.pc += 1;
-                    self.read_field(program, field, *fallback)?;
-                }
-                Op::LoadGlobal(global) => self.push(self.load_global(global)?)?,
-                Op::StoreGlobal(global) => {
-                    let v = self.frame()?.single()?;
-                    self.store_global(global, v)?;
-                }
-                Op::Enter => {
-                    let f = self.frame()?;
-                    f.scopes.push(f.env);
-                }
-                Op::Leave => {
-                    let f = self.frame()?;
-                    f.env = f.scopes.pop().ok_or("scope underflow")?;
-                }
-                Op::Mark => {
-                    let f = self.frame()?;
-                    f.marks.push(f.stack.len());
-                }
-                Op::Branch(to) => {
-                    if !self.pop()?.truth() {
-                        self.frame()?.pc = *to;
-                    }
-                }
-                Op::Short(truth, to) => {
-                    let v = self.pop()?;
-                    if v.truth() == *truth {
-                        self.push(v)?;
-                        self.frame()?.pc = *to;
-                    }
-                }
-                Op::Jump(to, depth) => {
-                    let f = self.frame()?;
-                    f.unwind(*depth)?;
-                    f.pc = *to;
-                }
-
-                _ => match self.execute(program, devices, op) {
-                    Ok(true) => break,
-                    Ok(false) => (),
-                    Err(e) => {
-                        return Err(format!("guest function {id} instruction {pc}: {e}"));
-                    }
-                },
+            let frame = self.frames.last_mut().ok_or("missing frame")?;
+            let id = frame.function;
+            let ops = &program.0.get(id).ok_or("invalid function")?.ops;
+            let op = frame.dispatch(
+                ops,
+                &mut self.objects,
+                &mut self.fuel,
+                devices,
+                &mut self.free,
+            )?;
+            let pc = frame.pc - 1;
+            let outcome = match op {
+                Op::IterCall => self.iter_call(program).map(|()| false),
+                Op::Call(results) => self.call(program, devices, *results),
+                Op::Return => self.return_values().map(|()| false),
+                _ => self.execute(program, devices, op),
+            };
+            match outcome {
+                Ok(true) => break,
+                Ok(false) => (),
+                Err(e) => return Err(format!("guest function {id} instruction {pc}: {e}")),
             }
         }
         self.collect()?;
@@ -321,11 +361,24 @@ impl Vm {
     }
     fn execute(&mut self, program: &Program, devices: &mut impl Devices, op: &Op) -> Answer<bool> {
         match op {
+            Op::Collect => (),
+            Op::Binary(_, op) => self.binary_slow(program, op)?,
+            Op::LoadGlobal(global) => self.push(self.load_global(global)?)?,
+            Op::StoreGlobal(global) => {
+                let v = self.frame()?.single()?;
+                self.store_global(global, v)?;
+            }
+            Op::ReadField(field, fallback) => {
+                self.spend(1 + field.key.bytes_len() / 16)?;
+                self.frame()?.pc += 1;
+                self.read_field(program, field, *fallback)?;
+            }
             Op::Load(name) => {
                 let v = self.load(name)?;
                 self.push(v)?;
             }
             Op::Closure(code) => {
+                self.capture()?;
                 let env = self.frame()?.env;
                 let id = self.alloc(Object::Closure(*code, env))?;
                 self.push(Value::Function(id))?;
@@ -334,21 +387,14 @@ impl Vm {
                 let args = self.frame()?.args.clone();
                 self.frame()?.accept(*results, args);
             }
-            Op::Bind(names) if names.len() == 1 => {
-                let value = self.frame()?.single()?;
-                self.bind_one(&names[0], value)?;
-            }
-            Op::Bind(names) => {
-                let values = self.frame()?.list()?;
-                self.bind(names, values)?;
-            }
             Op::Assign(targets) => self.assign(targets)?,
-            Op::Index(base) => {
+            Op::StoreMany(targets) => self.store_many(targets)?,
+            Op::Index(_) | Op::LocalIndex => {
                 let k = self.pop()?;
                 let t = self.pop()?;
-                let fallback = match base {
-                    Some(name) => self.local(name)?.is_some(),
-                    None => false,
+                let fallback = match op {
+                    Op::Index(Some(name)) => self.local(name)?.is_some(),
+                    _ => matches!(op, Op::LocalIndex),
                 };
                 self.index(program, t, k, false, fallback)?;
             }
@@ -367,13 +413,6 @@ impl Vm {
                 let t = self.table()?;
                 self.push(t)?;
             }
-            Op::Field => {
-                let v = self.pop()?;
-                let k = self.pop()?;
-                let t = self.pop()?;
-                self.set(&t, k, v)?;
-                self.push(t)?;
-            }
             Op::Append(start) => {
                 let args = self.frame()?.list()?;
                 let t = self.pop()?;
@@ -387,49 +426,30 @@ impl Vm {
                 let v = self.unary(op, a, devices)?;
                 self.push(v)?;
             }
-            Op::ForNext(name, to) => self.for_next(name, *to)?,
+            Op::IterNext(names, to) if names.len() == 1 => {
+                let key = self.frame()?.single()?;
+                if matches!(key, Value::Nil) {
+                    self.frame()?.pc = *to;
+                } else {
+                    *self.slot(0)? = key.clone();
+                    self.bind_one(&names[0], key)?;
+                }
+            }
             Op::IterNext(names, to) => {
                 let args = self.frame()?.list()?;
                 let key = args.first().cloned().unwrap_or_default();
                 if key == Value::Nil {
                     self.frame()?.pc = *to;
                 } else {
-                    self.store("$key", key)?;
+                    *self.slot(0)? = key;
                     self.bind(names, args)?;
                 }
             }
-            Op::Call(results) => {
-                let args = self.frame()?.list()?;
-                let f = self.pop()?;
-                return self.call(program, devices, f, args, *results);
-            }
-            Op::Return => self.return_values()?,
             Op::Sample => devices.sample(),
             Op::Yield => return Ok(true),
             _ => unreachable!("handled by the dispatch loop"),
         }
         Ok(false)
-    }
-    #[inline]
-    fn apply_binary(&mut self, program: &Program, op: &str) -> Answer<()> {
-        let stack = &mut self.frame()?.stack;
-        if let [.., Value::Num(a), Value::Num(b)] = stack.as_slice()
-            && op != ".."
-        {
-            let result = match op {
-                "==" => Value::Bool(a == b),
-                "!=" | "~=" => Value::Bool(a != b),
-                "<" => Value::Bool(a < b),
-                "<=" => Value::Bool(a <= b),
-                ">" => Value::Bool(a > b),
-                ">=" => Value::Bool(a >= b),
-                _ => Value::Num(fixed::binary(op, *a, *b).ok_or("unknown operator")?),
-            };
-            stack.pop();
-            *stack.last_mut().ok_or("missing operand")? = result;
-            return Ok(());
-        }
-        self.binary_slow(program, op)
     }
     fn binary_slow(&mut self, program: &Program, op: &str) -> Answer<()> {
         let b = self.pop()?;
@@ -443,16 +463,75 @@ impl Vm {
     }
     fn return_values(&mut self) -> Answer<()> {
         let mut frame = self.frames.pop().ok_or("missing return frame")?;
-        let values = frame.list()?;
         if self
             .resumes
             .last()
             .is_some_and(|r| r.1 == self.frames.len())
         {
-            self.suspend(values, None)?;
-        } else if let Some(caller) = self.frames.last_mut() {
-            caller.accept(frame.results, values);
+            self.suspend(frame.list()?, None)?;
+        } else {
+            let start = frame.marks.pop().ok_or("missing return mark")?;
+            if start > frame.stack.len() {
+                return Err("invalid return mark".into());
+            }
+            if let Some(caller) = self.frames.last_mut() {
+                match frame.results {
+                    Results::Many => caller.stack.extend(frame.stack.drain(start..)),
+                    Results::Discard => (),
+                    how => caller.accept_index(
+                        matches!(how, Results::Method),
+                        frame
+                            .stack
+                            .get_mut(start)
+                            .map(std::mem::take)
+                            .unwrap_or_default(),
+                    ),
+                }
+            }
         }
+        if frame.stack.capacity() <= 256
+            && frame.args.capacity() <= 256
+            && self.spare_frames.len() < 32
+        {
+            frame.locals.clear();
+            frame.stack.clear();
+            frame.args.clear();
+            frame.scopes.clear();
+            frame.marks.clear();
+            frame.env = None;
+            self.spare_frames.push(frame);
+        }
+        Ok(())
+    }
+    fn store_many(&mut self, targets: &[Destination]) -> Answer<()> {
+        let frame = self.frame()?;
+        let start = frame.marks.pop().ok_or("missing assignment mark")?;
+        if start > frame.stack.len() {
+            return Err("invalid assignment mark".into());
+        }
+        let mut fields = start;
+        // Targets are stacked below their RHS. Move values in place before
+        // truncating so assignments with missing or extra results need no Vec.
+        for (i, target) in targets.iter().enumerate().rev() {
+            let v = self
+                .frame()?
+                .stack
+                .get_mut(start + i)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            match target {
+                Destination::Local(depth) => *self.slot(*depth)? = v,
+                Destination::Global(key) => self.store_global(key, v)?,
+                Destination::Field => {
+                    fields = fields.checked_sub(2).ok_or("missing target")?;
+                    let stack = &mut self.frame()?.stack;
+                    let t = std::mem::take(&mut stack[fields]);
+                    let k = std::mem::take(&mut stack[fields + 1]);
+                    self.set(&t, k, v)?;
+                }
+            }
+        }
+        self.frame()?.stack.truncate(fields);
         Ok(())
     }
     fn assign(&mut self, targets: &[Option<String>]) -> Answer<()> {
@@ -478,57 +557,141 @@ impl Vm {
         }
         Ok(())
     }
-    fn for_next(&mut self, name: &str, to: usize) -> Answer<()> {
-        let i = self.load("$index")?;
-        let limit = self.load("$end")?.number();
-        let step = self.load("$step")?.number();
-        let n = i.number();
-        if i == Value::Nil || (if step > 0 { n > limit } else { n < limit }) {
-            self.frame()?.pc = to;
-        } else {
-            self.store(
-                "$index",
-                n.checked_add(step).map(Value::Num).unwrap_or_default(),
-            )?;
-            self.bind_one(name, Value::Num(n))?;
+    #[inline]
+    fn slot(&mut self, depth: usize) -> Answer<&mut Value> {
+        dispatch::local_at(
+            &mut self.objects,
+            self.frames.last_mut().ok_or("missing frame")?,
+            depth,
+        )
+    }
+    #[inline]
+    fn iter_call(&mut self, program: &Program) -> Answer<()> {
+        if !self.try_iterator(program)? {
+            let f = self.frame()?;
+            f.marks.push(f.stack.len());
         }
         Ok(())
+    }
+    fn try_iterator(&mut self, program: &Program) -> Answer<bool> {
+        let f = self.frame()?;
+        if f.stack.len() > 65533 || f.marks.len() > 254 {
+            return Ok(false);
+        }
+        let pc = f.pc;
+        let Some(Op::IterNext(names, to)) = program.0[f.function].ops.get(pc + 5) else {
+            return Ok(false);
+        };
+        let extra = self.slot(0)?.bytes_len() / 16 + self.slot(1)?.bytes_len() / 16;
+        let (key, value) = match self.slot(2)? {
+            Value::Function(id) if names.len() == 1 => {
+                let id = *id;
+                if self.frames.len() >= 256 {
+                    return Ok(false);
+                }
+                let Some(&Object::Closure(code, Some(env))) = self.objects.get(id) else {
+                    return Ok(false);
+                };
+                if !program.0.get(code).is_some_and(|f| f.all_iterator) {
+                    return Ok(false);
+                }
+                let Some(item) = self.advance_all(env)? else {
+                    return Ok(false);
+                };
+                (item, Value::Nil)
+            }
+            Value::Native(name) if name.as_str() == "next" => {
+                let Value::Table(t) = *self.slot(1)? else {
+                    return Ok(false);
+                };
+                let k = self.slot(0)?.clone();
+                self.spend(1)?;
+                self.data(t)?.next(&k).unwrap_or_default()
+            }
+            _ => return Ok(false),
+        };
+        // Load iterator, mark, load state/key, call with two args, IterNext.
+        self.spend(8 + extra)?;
+        if matches!(key, Value::Nil) {
+            self.frame()?.pc = *to;
+        } else {
+            self.frame()?.pc += 6;
+            *self.slot(0)? = key.clone();
+            if let [name] = names.as_slice() {
+                self.bind_one(name, key)?
+            } else {
+                self.bind(names, [key, value])?
+            }
+        }
+        Ok(true)
+    }
+    #[inline]
+    fn scalar(name: &str, args: &[Value], devices: &mut impl Devices) -> Option<Value> {
+        let num = |i: usize| args.get(i).map_or(0, Value::number);
+        let n = match name {
+            "rnd" if !matches!(args.first(), Some(Value::Table(_))) => {
+                devices.random(if args.is_empty() { 65536 } else { num(0) })
+            }
+            "mget" | "sget" | "pget" => devices.sample_graphics(name, num(0), num(1)),
+            "min" | "max" | "mid" | "ceil" | "flr" | "cos" | "sin" | "atan2" | "sqrt" | "abs"
+            | "sgn" | "band" | "bor" | "bxor" | "bnot" | "shl" | "shr" | "lshr" | "rotl"
+            | "rotr" => fixed::math(name, &[num(0), num(1), num(2)])?,
+            _ => return None,
+        };
+        Some(Value::Num(n))
     }
     fn call(
         &mut self,
         program: &Program,
         devices: &mut impl Devices,
-        f: Value,
-        mut args: Vec<Value>,
         results: Results,
     ) -> Answer<bool> {
-        self.spend(args.len())?;
+        let caller = self.frames.len().checked_sub(1).ok_or("missing frame")?;
+        let frame = &mut self.frames[caller];
+        let start = frame.marks.pop().ok_or("missing argument mark")?;
+        if start == 0 || start > frame.stack.len() {
+            return Err("invalid argument mark".into());
+        }
+        // Lend the operand stack to the callee rather than copying arguments
+        // into an intermediate list. Restore it before any possible suspension.
+        let mut stack = std::mem::take(&mut frame.stack);
+        let f = std::mem::take(&mut stack[start - 1]);
+        self.spend(stack.len() - start)?;
         match f {
-            Value::Function(id) => self.invoke(program, id, args, results)?,
-            Value::Native(name) => {
-                if name == "flip" || name == "yield" {
-                    if name == "flip" {
-                        devices.sample();
-                    }
-                    if !self.resumes.is_empty() {
-                        self.suspend(args, Some(results))?;
-                        return Ok(false);
-                    }
-                    self.frame()?.accept(results, vec![]);
-                    return Ok(true);
-                }
-                if name == "coresume" {
+            Value::Function(id) => {
+                self.invoke_args(program, id, &mut stack[start..], results)?;
+            }
+            Value::Native(name) if matches!(name.as_str(), "flip" | "yield" | "coresume") => {
+                let args = stack.split_off(start);
+                stack.pop();
+                self.frames[caller].stack = stack;
+                if name.as_str() == "coresume" {
                     return self.resume(program, args, results).map(|()| false);
                 }
-                let values = self.library(&name, &args, devices)?;
-                self.frame()?.accept(results, values);
+                if name.as_str() == "flip" {
+                    devices.sample();
+                }
+                if !self.resumes.is_empty() {
+                    self.suspend(args, Some(results))?;
+                    return Ok(false);
+                }
+                self.frame()?.accept(results, vec![]);
+                return Ok(true);
+            }
+            Value::Native(name) => {
+                let values = self.library(&name, &stack[start..], devices)?;
+                stack.truncate(start - 1);
+                let f = &mut self.frames[caller];
+                f.stack = stack;
+                f.accept(results, values);
+                return Ok(false);
             }
             Value::Table(id) => {
                 let Value::Function(code) = self.meta(id, "__call")? else {
                     return Err("table is not callable".into());
                 };
-                args.insert(0, Value::Table(id));
-                self.invoke(program, code, args, results)?;
+                stack[start - 1] = Value::Table(id);
+                self.invoke_args(program, code, &mut stack[start - 1..], results)?;
             }
             other => {
                 return Err(format!(
@@ -537,6 +700,8 @@ impl Vm {
                 ));
             }
         }
+        stack.truncate(start - 1);
+        self.frames[caller].stack = stack;
         Ok(false)
     }
     fn invoke(
@@ -546,6 +711,15 @@ impl Vm {
         mut args: Vec<Value>,
         results: Results,
     ) -> Answer<()> {
+        self.invoke_args(program, id, &mut args, results)
+    }
+    fn invoke_args(
+        &mut self,
+        program: &Program,
+        id: Id,
+        args: &mut [Value],
+        results: Results,
+    ) -> Answer<()> {
         if self.frames.len() >= 256 {
             return Err("guest call stack overflow".into());
         }
@@ -553,12 +727,34 @@ impl Vm {
             return Err("invalid closure".into());
         };
         let params = &program.0.get(code).ok_or("invalid function")?.params;
-        let mut frame = Frame::new(code, env, results);
+        let mut frame = self
+            .spare_frames
+            .pop()
+            .unwrap_or_else(|| Box::new(Frame::new(code, env, results)));
+        frame.function = code;
+        frame.pc = 0;
+        frame.env = env;
+        frame.results = results;
         if args.len() > params.len() {
-            frame.args = args.split_off(params.len());
+            frame
+                .args
+                .extend(args[params.len()..].iter_mut().map(std::mem::take));
+        }
+        self.spend(4 * params.len())?;
+        let mut args = args.iter_mut();
+        for name in params {
+            let id = self.free.reserve();
+            if id >= 131072 {
+                return Err("guest heap limit".into());
+            }
+            frame.bind_one(
+                id,
+                name,
+                args.next().map(std::mem::take).unwrap_or_default(),
+            );
         }
         self.frames.push(frame);
-        self.bind(params, args)
+        Ok(())
     }
     fn resume(&mut self, program: &Program, mut args: Vec<Value>, results: Results) -> Answer<()> {
         let Some(&Value::Thread(id)) = args.first() else {
@@ -600,7 +796,12 @@ impl Vm {
             return Err("invalid coroutine boundary".into());
         }
         let state = match mode {
-            Some(how) => Thread::Paused(self.frames.split_off(depth), how),
+            Some(how) => {
+                for frame in &mut self.frames[depth..] {
+                    frame.materialize(&mut self.objects, &mut self.free);
+                }
+                Thread::Paused(self.frames.split_off(depth), how)
+            }
             None => Thread::Dead,
         };
         *self.objects.get_mut(id).ok_or("invalid thread")? = Object::Thread(state);
@@ -621,6 +822,9 @@ fn reject_forged_resume_into_globals_at_restore() {
 enum Thread {
     New(Id),
     Running,
-    Paused(Vec<Frame>, Results),
+    Paused(Frames, Results),
     Dead,
 }
+
+#[cfg(test)]
+mod tests;
