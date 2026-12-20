@@ -413,14 +413,6 @@ impl Vm {
                 let t = self.table()?;
                 self.push(t)?;
             }
-            Op::Append(start) => {
-                let args = self.frame()?.list()?;
-                let t = self.pop()?;
-                for (i, v) in args.into_iter().enumerate() {
-                    self.set(&t, Value::int(start + i as i32), v)?;
-                }
-                self.push(t)?;
-            }
             Op::Unary(op) => {
                 let a = self.pop()?;
                 let v = self.unary(op, a, devices)?;

@@ -7,7 +7,9 @@ use std::cell::OnceCell;
 #[derive(Serialize, Deserialize)]
 pub(super) enum Object {
     Free,
-    Local(Name, Value, Option<Id>),
+    // Name, value, parent, and a derived ancestor hint. The parent keeps
+    // every ancestor live, so the hint is neither traced nor serialized.
+    Local(Name, Value, Option<Id>, #[serde(skip)] Option<Id>),
     Closure(usize, Option<Id>),
     Table(Table),
     Thread(Thread),
@@ -101,7 +103,11 @@ impl Table {
     }
 
     #[inline]
-    pub(super) fn array_item(&self, bits: i32) -> Option<&Value> {
+    pub(super) fn numeric_item(&self, bits: i32) -> Option<&Value> {
+        self.array_item(bits).or_else(|| self.numeric_miss(bits))
+    }
+    #[inline]
+    fn array_item(&self, bits: i32) -> Option<&Value> {
         if bits > 0 && bits & 65535 == 0 {
             self.array
                 .get((bits >> 16) as usize - 1)
@@ -111,7 +117,7 @@ impl Table {
         }
     }
     #[inline(never)]
-    pub(super) fn numeric_item(&self, bits: i32) -> Option<&Value> {
+    fn numeric_miss(&self, bits: i32) -> Option<&Value> {
         if (bits <= 0 || bits & 65535 != 0)
             && let Some(i) = self.position(&Value::Num(bits))
         {
@@ -143,10 +149,17 @@ impl Table {
         self.put(key, value);
         Ok(())
     }
+    pub(super) fn push_item(&mut self, v: Value, fuel: &mut usize) -> Answer<()> {
+        self.write(Value::int(self.array.len() as i32 + 1), v, fuel)
+    }
     fn put(&mut self, key: Value, value: Value) {
         if let Some(i) = array_index(&key) {
             if i >= self.array.len() {
                 if value == Value::Nil {
+                    return;
+                }
+                if i == self.array.len() {
+                    self.array.push(value);
                     return;
                 }
                 self.array.resize(i + 1, Value::Nil);
@@ -208,7 +221,7 @@ impl Frame {
             install(
                 objects,
                 binding.id,
-                Object::Local(binding.name, binding.value, binding.parent),
+                Object::Local(binding.name, binding.value, binding.parent, None),
             );
         }
     }
@@ -251,14 +264,14 @@ impl Vm {
     // guest code. Its upvalues remain ordinary mutable locals so a saved or
     // suspended iterator can always switch back to the guest implementation.
     pub(super) fn advance_all(&mut self, env: Id) -> Answer<Option<Value>> {
-        let Some(Object::Local(_, last, Some(index))) = self.objects.get(env) else {
+        let Some(Object::Local(_, last, Some(index), _)) = self.objects.get(env) else {
             return Ok(None);
         };
         let index = *index;
-        let Some(Object::Local(_, Value::Num(n), Some(items))) = self.objects.get(index) else {
+        let Some(Object::Local(_, Value::Num(n), Some(items), _)) = self.objects.get(index) else {
             return Ok(None);
         };
-        let Some(Object::Local(_, Value::Table(id), _)) = self.objects.get(*items) else {
+        let Some(Object::Local(_, Value::Table(id), _, _)) = self.objects.get(*items) else {
             return Ok(None);
         };
         let table = self.data(*id)?;
@@ -286,10 +299,10 @@ impl Vm {
         let value = table.array.get(pos).cloned().unwrap_or_default();
         cost += if pos < table.array.len() { 11 } else { 6 };
         self.spend(cost + 8 + value.bytes_len() / 16)?;
-        if let Object::Local(_, slot, _) = &mut self.objects[index] {
+        if let Object::Local(_, slot, _, _) = &mut self.objects[index] {
             *slot = Value::int(pos as i32 + 1);
         }
-        if let Object::Local(_, slot, _) = &mut self.objects[env] {
+        if let Object::Local(_, slot, _, _) = &mut self.objects[env] {
             *slot = value.clone();
         }
         Ok(Some(value))
@@ -495,7 +508,7 @@ impl Vm {
             let Some(id) = env else {
                 return Ok(None);
             };
-            let Some(Object::Local(n, _, parent)) = self.objects.get(id) else {
+            let Some(Object::Local(n, _, parent, _)) = self.objects.get(id) else {
                 return Err("invalid local reference".into());
             };
             if name == &**n {
@@ -507,7 +520,7 @@ impl Vm {
     }
     fn environment(&mut self) -> Answer<Value> {
         if let Some(id) = self.local("_ENV")?
-            && let Object::Local(_, v, _) = &self.objects[id]
+            && let Object::Local(_, v, _, _) = &self.objects[id]
         {
             return Ok(v.clone());
         }
@@ -572,7 +585,7 @@ impl Vm {
 
     pub(super) fn load(&mut self, name: &str) -> Answer<Value> {
         if let Some(id) = self.local(name)?
-            && let Object::Local(_, v, _) = &self.objects[id]
+            && let Object::Local(_, v, _, _) = &self.objects[id]
         {
             return Ok(v.clone());
         }
@@ -581,7 +594,7 @@ impl Vm {
     }
     pub(super) fn store(&mut self, name: &str, v: Value) -> Answer<()> {
         if let Some(id) = self.local(name)?
-            && let Object::Local(_, slot, _) = &mut self.objects[id]
+            && let Object::Local(_, slot, _, _) = &mut self.objects[id]
         {
             *slot = v;
             return Ok(());
@@ -604,7 +617,7 @@ impl Vm {
                 continue;
             }
             match object {
-                Object::Local(_, v, parent) => {
+                Object::Local(_, v, parent, _) => {
                     bytes += trace(v, &mut pending);
                     pending.extend(parent);
                 }

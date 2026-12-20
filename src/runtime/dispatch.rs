@@ -84,13 +84,32 @@ fn captured_at<'a>(
         .first()
         .map_or(frame.env, |b| b.parent)
         .ok_or("missing local")?;
-    for _ in 0..depth {
-        let Some(Object::Local(_, _, Some(parent))) = objects.get(id) else {
+    // Captured bindings can change value, but never parent. Remember each
+    // complete span lazily so closures sharing a chain share its shortcuts.
+    const STRIDE: usize = 16;
+    for _ in 0..depth / STRIDE {
+        if let Some(Object::Local(_, _, _, Some(target))) = objects.get(id) {
+            id = *target;
+        } else {
+            let head = id;
+            for _ in 0..STRIDE {
+                let Some(Object::Local(_, _, Some(parent), _)) = objects.get(id) else {
+                    return Err("invalid binding depth".into());
+                };
+                id = *parent;
+            }
+            if let Object::Local(_, _, _, hint) = &mut objects[head] {
+                *hint = Some(id);
+            }
+        }
+    }
+    for _ in 0..depth % STRIDE {
+        let Some(Object::Local(_, _, Some(parent), _)) = objects.get(id) else {
             return Err("invalid binding depth".into());
         };
         id = *parent;
     }
-    let Some(Object::Local(_, slot, _)) = objects.get_mut(id) else {
+    let Some(Object::Local(_, slot, _, _)) = objects.get_mut(id) else {
         return Err("invalid binding".into());
     };
     Ok(slot)
@@ -156,6 +175,7 @@ impl Frame {
     #[inline]
     fn direct(
         &mut self,
+        objects: &mut [Object],
         results: Results,
         fuel: &mut usize,
         devices: &mut impl Devices,
@@ -168,7 +188,20 @@ impl Frame {
             return Ok(false);
         };
         let args = &self.stack[start..];
-        if let Some(v) = Vm::scalar(name, args, devices) {
+        if name.as_str() == "add"
+            && let [Value::Table(id), v] = args
+        {
+            let Some(Object::Table(t)) = objects.get_mut(*id) else {
+                return Err("invalid table".into());
+            };
+            charge(fuel, args.len() + 1)?;
+            t.push_item(v.clone(), fuel)?;
+            let result = self.pop()?;
+            self.stack.truncate(start - 1);
+            if !matches!(results, Results::Discard) {
+                self.accept_index(matches!(results, Results::Method), result);
+            }
+        } else if let Some(v) = Vm::scalar(name, args, devices) {
             charge(fuel, args.len() + 1)?;
             self.stack.truncate(start - 1);
             match results {
@@ -201,6 +234,23 @@ impl Frame {
         Ok(true)
     }
 
+    #[inline]
+    fn append(&mut self, start: i32, objects: &mut [Object], fuel: &mut usize) -> Answer<()> {
+        let first = self.marks.pop().ok_or("missing argument mark")?;
+        if first == 0 || first > self.stack.len() {
+            return Err("invalid argument mark".into());
+        }
+        let Value::Table(id) = self.stack[first - 1] else {
+            return Err("assignment to non-table".into());
+        };
+        let Some(Object::Table(t)) = objects.get_mut(id) else {
+            return Err("invalid table".into());
+        };
+        for (i, v) in self.stack.drain(first..).enumerate() {
+            t.write(Value::int(start + i as i32), v, fuel)?;
+        }
+        Ok(())
+    }
     #[inline]
     fn write_field(&mut self, objects: &mut [Object], fuel: &mut usize, init: bool) -> Answer<()> {
         let v = if init { self.pop()? } else { self.single()? };
@@ -259,10 +309,7 @@ impl Frame {
                 let Some(Object::Table(table)) = objects.get(*id) else {
                     return Ok(false);
                 };
-                let Some(v) = table
-                    .array_item(*bits)
-                    .or_else(|| table.numeric_item(*bits))
-                else {
+                let Some(v) = table.numeric_item(*bits) else {
                     return Ok(false);
                 };
                 self.stack.pop();
@@ -328,6 +375,12 @@ impl Frame {
         }
         if let Value::Bytes(bytes) = v {
             charge(fuel, bytes.len() / 16)?;
+        }
+        if let Value::Num(n) = v
+            && let Some(Op::Binary(kind, _)) = ops.get(*pc)
+        {
+            *pc += self.combine(*kind, *n, fuel)?;
+            return Ok(true);
         }
         self.stack.push(v.clone());
         match ops.get(*pc) {
@@ -561,8 +614,8 @@ impl Frame {
         self.stack.push(key.clone());
         Ok(())
     }
-    // Bypass the mark and two temporary stack values only for a raw array
-    // hit or a numeric update. All other cases resume at the second load.
+    // Bypass the mark and temporary values for numeric indexing without
+    // metamethods or a numeric update. Otherwise resume at the second load.
     #[inline]
     fn assign_local(
         &mut self,
@@ -582,7 +635,7 @@ impl Frame {
                 ([_, _, _, Op::Bind(names), ..], Value::Table(id)) => {
                     let id = *id;
                     if let Some(Object::Table(table)) = objects.get(id)
-                        && let Some(item) = table.array_item(rhs)
+                        && let Some(item) = table.numeric_item(rhs)
                     {
                         charge(fuel, 4 + 4)?;
                         self.bind_one(handles.reserve(), &names[0], item.clone());
@@ -648,6 +701,7 @@ impl Frame {
                         break op;
                     }
                 }
+                Op::Append(start) => self.append(*start, objects, fuel)?,
                 Op::Field => self.write_field(objects, fuel, true)?,
                 Op::Assign(targets) if matches!(targets.as_slice(), [None]) => {
                     self.write_field(objects, fuel, false)?
@@ -669,7 +723,7 @@ impl Frame {
                     }
                 }
                 Op::Call(results) => {
-                    if !self.direct(*results, fuel, devices)? {
+                    if !self.direct(objects, *results, fuel, devices)? {
                         break op;
                     }
                 }

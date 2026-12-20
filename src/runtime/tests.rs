@@ -47,6 +47,69 @@ fn check_all(source: &[u8], expected: &[Value]) {
     assert_eq!(fuel, ordinary_fuel);
 }
 
+#[test]
+fn deep_captures_share_mutations_across_collection_and_restore() {
+    let program = Program::compile(
+        br#"
+        local x=1
+        local a,b,c,d,e,f,g,h=1,2,3,4,5,6,7,8
+        local i,j,k,l,m,n,o,p=9,10,11,12,13,14,15,16
+        local function advance() x+=h end
+        local function show() printh(x,a,i,p) end
+        advance() show() flip()
+        advance() show() flip()
+    "#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.install().unwrap();
+    let mut output = Output::default();
+    vm.run(&program, &mut output).unwrap();
+    assert_eq!(output.0, [[9, 1, 9, 16].map(Value::int)]);
+    let state = serde_json::to_vec(&vm).unwrap();
+    let mut restored: Vm = serde_json::from_slice(&state).unwrap();
+    restored.validate(&program).unwrap();
+    for machine in [&mut vm, &mut restored] {
+        let mut output = Output::default();
+        machine.run(&program, &mut output).unwrap();
+        assert_eq!(output.0, [[17, 1, 9, 16].map(Value::int)]);
+    }
+    assert_eq!(
+        serde_json::to_vec(&vm).unwrap(),
+        serde_json::to_vec(&restored).unwrap()
+    );
+}
+
+#[test]
+fn constructor_expands_final_results_and_add_preserves_holes_and_aliases() {
+    let program = Program::compile(
+        br#"
+        local function tail() return nil,4 end
+        local t={1,tail()}
+        local x=add(t,false)
+        add(t,nil)
+        local alias=add(t,t)
+        add(t,2,2)
+        printh(#t,t[1],t[2],t[3],t[4],x,t[5],alias==t,t[6]==t)
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&program).0,
+        [vec![
+            Value::int(6),
+            Value::int(1),
+            Value::int(2),
+            Value::Nil,
+            Value::int(4),
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Bool(true)
+        ]]
+    );
+}
+
 fn check_assignments(source: &[u8], expected: Vec<Value>) {
     let mut program = Program::compile(source).unwrap();
     let fast = run(&program);

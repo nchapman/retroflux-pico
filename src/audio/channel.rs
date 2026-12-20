@@ -80,13 +80,24 @@ struct Playback {
 }
 
 impl Cursor {
+    #[inline(always)]
     fn advance(&mut self, ram: &[u8], voice: &mut Voice, control: &Controls, play: Playback) {
         let Some(id) = self.id else {
             return;
         };
         let sound = Sound::read(ram, id);
         let speed = sound.speed().max(1);
-        let rate = RATE / (183.0 * f64::from(speed));
+        // The speed byte has only 255 effective rates, even with live RAM edits.
+        const RATES: [f64; 256] = {
+            let mut rates = [0.0; 256];
+            let mut n = 1;
+            while n < rates.len() {
+                rates[n] = RATE / (183.0 * n as f64);
+                n += 1;
+            }
+            rates
+        };
+        let rate = RATES[usize::from(speed)];
         let step = rate * control.dt;
         let pos = self.position;
         self.position += step;
