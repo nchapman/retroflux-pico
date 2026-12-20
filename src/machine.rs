@@ -1,34 +1,179 @@
-//! Synthetic machine. Keep host APIs and wall time out of this module.
+//! One console instance. The compiled cartridge is immutable; only guest
+//! execution, devices and phase participate in a checkpoint.
+mod devices;
+mod ram;
+use crate::{
+    audio::Audio,
+    cart::Cart,
+    runtime::{Program, Vm},
+};
+use devices::{Console, Input};
+use ram::Ram;
+use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 
-pub(crate) const WIDTH: usize = 16;
-pub(crate) const HEIGHT: usize = 8;
+pub(crate) const SIZE: usize = 128;
+pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const SAVE_SIZE: usize = 32 + 256;
+const VERSION: &[u8] = b"P8\0\x02";
+const RAM_END: usize = 36 + 65536;
 
-#[derive(Default)]
+#[derive(Serialize, Deserialize, Default)]
+struct State {
+    frames: u64,
+    vm: Option<Vm>,
+    input: Input,
+    audio: Audio,
+    key: Option<[u8; 32]>,
+}
+
 pub(crate) struct Machine {
-    pub(crate) column: u8,
+    cart: Cart,
+    program: OnceCell<Result<Program, String>>,
+    ram: Ram,
+    state: State,
+    rebind_storage: bool,
 }
-
 impl Machine {
-    pub(crate) fn step(&mut self, reverse: bool) -> [[u16; WIDTH]; HEIGHT] {
-        let mut row = [0; WIDTH];
-        row[usize::from(self.column)] = if reverse { 0xf800 } else { 0x07e0 };
-        let stride = if reverse { WIDTH - 1 } else { 1 };
-        self.column = ((usize::from(self.column) + stride) % WIDTH) as u8;
-        #[cfg(feature = "profile")]
-        crate::profile::bar_step(reverse);
-        [row; HEIGHT]
+    pub fn new(bytes: &[u8]) -> Result<Self, &'static str> {
+        let cart = Cart::load(bytes)?;
+        let ram = Ram::new(&cart.rom);
+        Ok(Self {
+            cart,
+            program: OnceCell::new(),
+            ram,
+            state: State::default(),
+            rebind_storage: false,
+        })
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reversing_at_the_left_edge_wraps() {
-        let mut machine = Machine::default();
-        assert_eq!(machine.step(true)[0][0], 0xf800);
-        assert_eq!(machine.step(false)[0][WIDTH - 1], 0x07e0);
-        assert_eq!(machine.step(false)[0][0], 0x07e0);
+    pub fn reset(&mut self) {
+        self.ram = Ram::new(&self.cart.rom);
+        self.state = State::default();
+        self.rebind_storage = false;
+    }
+    pub fn audio_due(&self) -> bool {
+        self.state.frames.is_multiple_of(2)
+    }
+    pub fn audio(&mut self) -> [[i16; 2]; 735] {
+        self.state.audio.render(&self.ram.0)
+    }
+    pub fn pixels(&self) -> [[u16; SIZE]; SIZE] {
+        self.ram.pixels()
+    }
+    pub fn step(
+        &mut self,
+        buttons: u8,
+        store: impl FnMut(usize, u8, u8),
+        storage: &mut [u8; SAVE_SIZE],
+    ) -> Result<bool, String> {
+        let state = &mut self.state;
+        // A state-only restore must not roll back a live, host-owned save.
+        if std::mem::take(&mut self.rebind_storage)
+            && let Some(key) = state.key
+        {
+            let data = &mut self.ram.0[0x5e00..0x5f00];
+            if storage[..32] == key {
+                data.copy_from_slice(&storage[32..]);
+            } else {
+                data.fill(0);
+            }
+        }
+        let edges = buttons & !state.input.previous;
+        state.input.previous = buttons;
+        // Vm::Step installs the queued coroutine *after* ticking the old VM.
+        if state.frames == 0 {
+            // The BIOS tick calls update_buttons once before installing the cart.
+            state.input.wait_for_release = buttons & 0x30 != 0;
+            state.frames = 1;
+            #[cfg(feature = "profile")]
+            crate::profile::step(false);
+            return Ok(false);
+        }
+        let program = self
+            .program
+            .get_or_init(|| Program::compile(&self.cart.source))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if state.vm.is_none() {
+            let mut vm = Vm::new();
+            vm.install()?;
+            state.vm = Some(vm);
+        }
+        let mut console = Console {
+            bus: self.ram.bus(store),
+            audio: &mut state.audio,
+            rom: &self.cart.rom,
+            cart_id: self.cart.id.as_bytes(),
+            key: &mut state.key,
+            storage,
+            dirty: false,
+            buttons,
+            edges,
+            input: &mut state.input,
+            frame: state.frames,
+            sampled: false,
+        };
+        state
+            .vm
+            .as_mut()
+            .ok_or("missing VM")?
+            .run(program, &mut console)?;
+        #[cfg(feature = "profile")]
+        crate::profile::step(console.sampled);
+        state.frames = state.frames.wrapping_add(1);
+        Ok(console.dirty)
+    }
+    pub fn save(&self, bytes: &mut [u8]) -> Result<(), &'static str> {
+        if bytes.len() != STATE_BYTES {
+            return Err("wrong state length");
+        }
+        let (payload, checksum) = bytes.split_at_mut(STATE_BYTES - 32);
+        payload[..4].copy_from_slice(VERSION);
+        payload[4..36].copy_from_slice(self.cart.id.as_bytes());
+        payload[36..RAM_END].copy_from_slice(&self.ram.0);
+        let mut dst = &mut payload[RAM_END + 4..];
+        serde_json::to_writer(&mut dst, &self.state).map_err(|_| "guest state exceeds capacity")?;
+        let unused = dst.len();
+        dst.fill(0);
+        let used = (payload.len() - RAM_END - 4 - unused) as u32;
+        payload[RAM_END..RAM_END + 4].copy_from_slice(&used.to_le_bytes());
+        checksum.copy_from_slice(blake3::hash(payload).as_bytes());
+        Ok(())
+    }
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() != STATE_BYTES {
+            return Err("wrong state length");
+        }
+        let (payload, checksum) = bytes.split_at(STATE_BYTES - 32);
+        if &payload[..4] != VERSION
+            || &payload[4..36] != self.cart.id.as_bytes()
+            || checksum != blake3::hash(payload).as_bytes()
+        {
+            return Err("wrong cartridge, version or damaged state");
+        }
+        let size = u32::from_le_bytes(
+            payload[RAM_END..RAM_END + 4]
+                .try_into()
+                .map_err(|_| "bad header")?,
+        ) as usize;
+        let data = payload[RAM_END + 4..]
+            .get(..size)
+            .ok_or("invalid state size")?;
+        let mut state: State = serde_json::from_slice(data).map_err(|_| "invalid state data")?;
+        if state.vm.is_some() != (state.frames > 1) {
+            return Err("invalid frame phase");
+        }
+        if let Some(vm) = &mut state.vm {
+            let program = self
+                .program
+                .get_or_init(|| Program::compile(&self.cart.source))
+                .as_ref()
+                .map_err(|_| "invalid guest program")?;
+            vm.validate(program)?;
+        }
+        self.ram.0.copy_from_slice(&payload[36..RAM_END]);
+        self.state = state;
+        self.rebind_storage = true;
+        Ok(())
     }
 }

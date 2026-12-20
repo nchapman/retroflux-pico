@@ -1,9 +1,20 @@
 # retroflux-pico
 
-Level 0: a synthetic moving bar and stereo tone, not a system emulator.
-`src/machine.rs` owns deterministic state, `src/lib.rs` adapts it to the
+Work in progress: a Rust port of [FAKE-08](NOTICE-FAKE-08). The core loads
+`.p8.png` cartridges and compiles guest code for a resumable Rust VM with
+16.16 arithmetic, tables, closures and coroutines. It runs 30/60 Hz callbacks,
+reads digital P1 input, draws into memory-mapped video RAM and synthesizes
+music and sound effects. `src/machine.rs` owns the VM and devices;
+`src/lib.rs` adapts them to the
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/CORE_SDK.md),
-and `libretro/` exports the same implementation. No ROM or reference required.
+and `libretro/` exports the same machine.
+
+The dialect and console API are incomplete. Unsupported calls can stop a
+cartridge; `menuitem` and `serial` are no-ops. The default font differs from
+the reference. Gameplay, video and audio parity remain to be verified against
+the [acceptance contract](ROADMAP.md).
+
+## Build and test
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
 `libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
@@ -21,32 +32,23 @@ builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
-The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints and ROM-free benchmark comparisons.
-`mise run build:export` builds the locked workspace in release mode. Try the
-export with the Retroflux frontend on PATH (Linux: use `.so`):
 
-```sh
-retroflux run --core target/release/libretroflux_pico_libretro.dylib --headless --frames 60
-```
+Public checks use generated cartridges and an original tiny font. No reference
+core, game or firmware is required. For a private build, set `PICO_FONT` to
+an absolute path to a legally obtained 2,048-byte font (256 glyphs in byte
+order, eight rows each, low bit on the left) before building. The compiler
+embeds the font. Keep the file, path and resulting artifacts private. Unset
+`PICO_FONT` and rebuild to return to the default.
 
-Exercise the built library and generate its RetroArch metadata with the
-pinned Lab (Linux: use `.so`):
+## Verification
 
-```sh
-core=target/release/libretroflux_pico_libretro.dylib
-mise run lab -- conformance --core "$core"
-mise run lab -- core-info --core "$core" --metadata libretro/core-info.toml --output-dir target
-```
-
-Update the declarations as your core changes. These commands execute native
-code in-process and do not qualify a release or prove RetroArch support.
-
-Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
-Once suites are configured, `mise run doctor:public` checks public plans and
-pins without local files. CI skips this step while there are no suites; the
-task itself fails on an empty project. Neither CI nor `check` proves parity.
+`mise run build:export` builds the locked release workspace. The core requires
+cartridge content; `libretro/core-info.toml` still has starter declarations.
+See [quality checks](docs/quality.md) for the opt-in SDK/export comparison.
+`mise run doctor:public` checks public suite plans and pins without local
+files. Neither CI nor `check` proves parity.
 
 For acceptance, copy `retroflux.local.example.toml` to `retroflux.local.toml`
 and review every path before authorizing it. After `build:export`, run

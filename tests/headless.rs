@@ -1,118 +1,316 @@
-use native_retroflux_pico::{Core, REVERSE};
+#[path = "../examples/support/mod.rs"]
+mod support;
+use native_retroflux_pico::{BUTTONS, Core};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
+fn load(source: &[u8]) -> TestHost<Core> {
+    TestHost::load(Content::Bytes(&support::cart(source))).unwrap()
+}
+
+const DRAW: &[u8] = b"function _init() cls(8) end function _draw() pset(1,0,7) end";
+
 #[test]
-fn input_and_reset_drive_the_bar_at_sixty_hertz() {
-    let mut host = TestHost::<Core>::load(Content::None).unwrap();
-    host.input.push([((0, REVERSE), 1)].into());
+fn reset_reinstalls_the_same_cart_and_cold_phase() {
+    let mut host = load(DRAW);
+    let cold = host.capture_state().unwrap();
+    host.run_frames(5).unwrap();
+    let running = host.capture_state().unwrap();
+    assert_ne!(cold, running);
+    host.reset().unwrap();
+    assert_eq!(host.capture_state().unwrap(), cold);
+    host.run_frames(5).unwrap();
+    assert_eq!(host.capture_state().unwrap(), running);
+}
+
+#[test]
+fn fresh_instances_restore_at_load_init_and_both_frame_phases() {
+    for prefix in 0..4 {
+        let mut witness = load(DRAW);
+        witness.run_frames(prefix).unwrap();
+        let state = witness.capture_state().unwrap();
+        let mut branch = load(DRAW);
+        for _ in 0..2 {
+            branch.restore_state(&state).unwrap();
+            assert_eq!(branch.capture_state().unwrap(), state);
+            branch.run_frames(3).unwrap();
+        }
+        let before = witness.audio.samples().len();
+        witness.run_frames(3).unwrap();
+        let samples = &witness.audio.samples()[before..];
+        assert_eq!(branch.audio.samples(), samples.repeat(2));
+        assert_eq!(branch.video.last_frame(), witness.video.last_frame());
+        assert_eq!(
+            branch.capture_state().unwrap(),
+            witness.capture_state().unwrap()
+        );
+    }
+}
+
+#[test]
+fn wrong_cart_and_corruption_leave_continuation_intact() {
+    let mut host = load(DRAW);
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    // SDK session errors are terminal. Check atomicity directly on the core.
+    use retroflux_sdk::Emulator;
+    let mut core = Core::load(Content::Bytes(&support::cart(DRAW))).unwrap();
+    core.unserialize(&state).unwrap();
+    let mut damaged = state.clone();
+    damaged[200] ^= 1;
+    for bad in [damaged, load(b"cls(1)").capture_state().unwrap(), vec![0]] {
+        assert!(core.unserialize(&bad).is_err());
+        let mut after = vec![0; Core::STATE_BYTES];
+        core.serialize(&mut after).unwrap();
+        assert_eq!(after, state);
+    }
+}
+
+#[test]
+fn rejects_absent_truncated_empty_or_invalid_content() {
+    assert!(TestHost::<Core>::load(Content::None).is_err());
+    let png = support::cart(DRAW);
+    for bytes in [&[0][..], &png[..png.len() - 8], &support::cart(b"")] {
+        assert!(TestHost::<Core>::load(Content::Bytes(bytes)).is_err());
+    }
+}
+
+#[test]
+fn malformed_syntax_fails_on_first_resume_without_presenting_a_partial_frame() {
+    let mut host = load(b"cls(8) function _draw() x+= end");
+    host.run_frames(1).unwrap();
+    assert!(host.run_frames(1).is_err());
+    assert_eq!(host.video.presentations(), 1);
+}
+
+#[test]
+fn sixty_hz_callback_draws_on_init_and_late_palette_writes_recolor_pixels() {
+    let mut host = load(
+        b"function _update60() cls(1) end function _draw() poke(0x6000,0x12) poke(0x5f12,8) end",
+    );
     host.run_frames(2).unwrap();
     let frame = host.video.last_frame().unwrap();
-    assert_eq!((frame.width, frame.height), (16, 8));
-    assert_eq!(&frame.data[30..32], &0x07e0_u16.to_ne_bytes());
-    host.reset().unwrap();
+    assert_eq!(&frame.data[..2], &0xf809_u16.to_ne_bytes());
+    assert_eq!(&frame.data[2..4], &0x194a_u16.to_ne_bytes());
+}
+
+#[test]
+fn unpack_reads_raw_slots_while_lua_sequence_helpers_follow_index() {
+    let mut host=load(b"local t=setmetatable({1},{__index={[2]=8}}) local a,b=unpack(t,1,2) deli(t) if a==1 and b==nil then cls(rawget(t,1)) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn paused_coroutine_survives_snapshot_and_returns_to_caller() {
+    let mut host=load(b"local co=cocreate(function() local ink=yield(1) return ink end) local ok,c=coresume(co) cls(c) flip() ok,c=coresume(co,8) if ok then cls(c) end flip()");
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0x194a_u16.to_ne_bytes()
+    );
+    host.restore_state(&state).unwrap();
     host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn closure_mutation_survives_yield_and_restore() {
+    let mut host = load(
+        b"local x=0 local function draw() x+=1 pset(x,0,8) end while true do draw() flip() end",
+    );
+    host.run_frames(2).unwrap();
+    let saved = host.capture_state().unwrap();
+    host.run_frames(1).unwrap();
+    let pixels = host.video.last_frame().unwrap().data.to_vec();
+    assert_eq!(&pixels[4..6], &0xf809_u16.to_ne_bytes());
+    host.restore_state(&saved).unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().data, pixels);
+}
+
+#[test]
+fn negative_subpixel_writes_truncate_but_explicit_pget_casts_floor() {
+    let mut host = load(b"pset(-0.72,62,7) if pget(-0.72,62)==0 then pset(1,62,8) end");
+    host.run_frames(2).unwrap();
+    let offset = 62 * 128 * 2;
+    let data = &host.video.last_frame().unwrap().data;
+    assert_eq!(&data[offset..offset + 2], &0xff9d_u16.to_ne_bytes());
+    assert_eq!(&data[offset + 2..offset + 4], &0xf809_u16.to_ne_bytes());
+}
+
+#[test]
+fn functional_index_resolves_methods_and_preserves_receiver() {
+    let mut host=load(b"local t=setmetatable({ink=8},{__index=function(t,k) if k=='paint' then return function(self) cls(self.ink) end end end}) t:paint()");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn vector_arithmetic_dispatches_left_and_right_metamethods() {
+    let mut host=load(b"local mt={} function mt.__mul(a,b) return {x=a*b.x} end function mt.__add(a,b) return {x=a.x+b.x} end local v=setmetatable({x=2},mt) cls((v+3*v).x)");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn print_nil_is_distinct_from_the_literal_string() {
+    let mut host = load(b"print(nil,1,0,7) print('[nil]',1,8,7) print('nil',1,16,7)");
+    host.run_frames(2).unwrap();
     let frame = host.video.last_frame().unwrap();
-    assert_eq!(&frame.data[..2], &0x07e0_u16.to_ne_bytes());
-    host.run_frames(57).unwrap();
-    assert_eq!(host.video.presentations(), 60);
-    assert_eq!(host.audio.samples().len(), 48_000);
+    let rows = |y: usize| &frame.data[y * 256..(y + 6) * 256];
+    assert!(rows(0) == rows(8));
+    assert!(rows(0) != rows(16));
 }
 
 #[test]
-fn checkpoint_replays_the_same_column_and_rejects_invalid_positions() {
-    let mut host = TestHost::<Core>::load(Content::None).unwrap();
-    host.run_frames(3).unwrap();
-    let checkpoint = host.capture_state().unwrap();
-    assert_eq!(checkpoint, [3]);
-    host.run_frames(1).unwrap();
-    let expected = host.video.last_frame().unwrap().data.to_vec();
-    host.restore_state(&checkpoint).unwrap();
-    host.run_frames(1).unwrap();
-    assert_eq!(host.video.last_frame().unwrap().data, expected);
-    assert!(host.restore_state(&[16]).is_err());
+fn temporary_table_result_does_not_inherit_sandbox_fields() {
+    let mut host = load(b"ink=3 obj={} function _init() cls(obj.ink or 8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
 }
 
 #[test]
-fn repeated_branches_leave_the_chosen_continuation_unchanged() {
-    use retroflux_sdk::{Step, StereoSample};
+fn missing_fields_fall_back_to_cart_sandbox_except_for_rawget() {
+    let mut host = load(b"ink=8 local t={} if rawget(t,'ink')==nil then t.cls(t.ink) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
 
-    fn step(host: &mut TestHost<Core>, reverse: i16) -> &[StereoSample] {
-        let frames = host.video.presentations();
-        let start = host.audio.samples().len();
-        host.input.push([((0, REVERSE), reverse)].into());
-        assert_eq!(host.run_frames(1).unwrap(), Step::Continue);
-        assert_eq!(host.video.presentations(), frames + 1);
-        let samples = &host.audio.samples()[start..];
-        assert_eq!(samples.len(), 800);
-        samples
+#[test]
+fn queued_cart_waits_for_action_release_before_forwarding_input() {
+    let mut host = load(b"function _update60() cls(btn(0) and 8 or 1) end");
+    for action in [1, 1, 1, 0, 0] {
+        host.input
+            .push([((0, BUTTONS[0]), 1), ((0, BUTTONS[5]), action)].into());
     }
+    host.run_frames(4).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0x194a_u16.to_ne_bytes()
+    );
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
 
-    for prefix in [0, 5] {
-        let mut host = TestHost::<Core>::load(Content::None).unwrap();
-        let mut witness = TestHost::<Core>::load(Content::None).unwrap();
-        host.run_frames(prefix).unwrap();
-        witness.run_frames(prefix).unwrap();
-        let checkpoint = host.capture_state().unwrap();
-        let mode = witness.session().av_info();
+#[test]
+fn held_at_load_is_not_a_new_press_on_resume() {
+    let mut host =
+        load(b"function _update60() if btnp(0) then cls(8) elseif btn(0) then cls(1) end end");
+    for _ in 0..2 {
+        host.input.push([((0, BUTTONS[0]), 1)].into());
+    }
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0x194a_u16.to_ne_bytes()
+    );
+}
 
-        // End both probes moving forward so color alone cannot distinguish them.
-        step(&mut host, 0);
-        step(&mut host, 0);
-        step(&mut host, 0);
-        let forward = host.video.last_frame().unwrap().data.to_vec();
-        let forward_state = host.capture_state().unwrap();
-        host.restore_state(&checkpoint).unwrap();
-        assert_eq!(host.capture_state().unwrap(), checkpoint);
-        step(&mut host, 1);
-        step(&mut host, 1);
-        step(&mut host, 0);
-        assert_ne!(host.video.last_frame().unwrap().data, forward);
-        assert_ne!(host.capture_state().unwrap(), forward_state);
-        host.restore_state(&checkpoint).unwrap();
-        assert_eq!(host.capture_state().unwrap(), checkpoint);
+#[test]
+fn button_and_fill_glyphs_are_sandbox_constants() {
+    let mut host = load(b"if \x83==3 and \x97==5 and \x81==0x5a5a.8 then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
 
-        // Restore reannounces the mode; it does not rewind host recordings.
-        for reverse in [1, 0, 0, 1, 1, 1, 0] {
-            assert_eq!(step(&mut host, reverse), step(&mut witness, reverse));
-            assert_eq!(host.video.last_frame(), witness.video.last_frame());
-            assert_eq!(host.av.changes(), &[mode; 3]);
-            assert_eq!(witness.av.changes(), &[mode]);
-            assert_eq!(
-                host.capture_state().unwrap(),
-                witness.capture_state().unwrap()
-            );
-        }
+#[test]
+fn draw_flip_samples_buttons_again_for_repeat() {
+    let mut host = load(b"function _update() if btnp(1) then cls(8) end end function _draw() end");
+    for _ in 0..17 {
+        host.input.push([((0, BUTTONS[1]), 1)].into());
+    }
+    host.run_frames(16).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0x21_u16.to_ne_bytes()
+    );
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn absent_keyboard_and_drop_events_are_false_not_numeric_zero() {
+    let mut host = load(b"if not stat(30) and stat(31)=='' and not stat(120) then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn skipped_update_does_not_latch_p1() {
+    let source = b"function _draw() cls(btn(4) and 8 or 0) end";
+    let mut host = load(source);
+    let mut witness = load(source);
+    host.run_frames(3).unwrap();
+    witness.run_frames(3).unwrap();
+    for skipped in [true, false] {
+        host.input.push([((0, BUTTONS[4]), 1)].into());
+        host.run_frames(1).unwrap();
+        witness.run_frames(1).unwrap();
+        assert_eq!(
+            host.video.last_frame() == witness.video.last_frame(),
+            skipped
+        );
     }
 }
 
 #[cfg(feature = "profile")]
 #[test]
-fn profile_counts_reverse_steps_and_drains_to_zero() {
+fn counts_guest_updates_separately_from_host_calls() {
     use native_retroflux_pico::profile;
-
-    let mut host = TestHost::<Core>::load_counting(Content::None).unwrap();
+    let mut host = load(DRAW);
     profile::take();
-    host.input.push([((0, REVERSE), 1)].into());
-    host.run_frames(2).unwrap();
-    let counts = profile::take();
-    assert_eq!(counts[0], ("dist.bar.direction.forward", 1));
-    assert_eq!(counts[1], ("dist.bar.direction.reverse", 1));
+    host.run_frames(5).unwrap();
+    assert_eq!(
+        profile::take(),
+        [("dist.vm.idle", 3), ("dist.vm.update", 2)]
+    );
     assert!(profile::take().iter().all(|(_, count)| *count == 0));
 }
 
 #[cfg(feature = "diagnostics")]
 #[test]
-fn observed_step_reports_the_display_store_without_changing_output() {
+fn watch_observes_the_actual_packed_framebuffer_write() {
     use retroflux_core::Host;
     use retroflux_sdk::{Location, NativeSession};
     use retroflux_trace::watch::Watch;
-
-    let mut observed = NativeSession::<Core>::load(Content::None).unwrap();
-    let mut sinks = TestHost::<Core>::load(Content::None).unwrap();
+    let png = support::cart(DRAW);
+    let mut observed = NativeSession::<Core>::load(Content::Bytes(&png)).unwrap();
+    let mut sinks = load(DRAW);
     let mut watch = Watch::new(Location {
-        region: "display",
-        offset: 0,
+        region: "ram",
+        offset: 0x6000,
     });
     let mut host = Host {
         input: &mut sinks.input,
@@ -120,15 +318,12 @@ fn observed_step_reports_the_display_store_without_changing_output() {
         audio: &mut sinks.audio,
         av: &mut sinks.av,
     };
-    observed.step_observed(&mut host, &mut watch).unwrap();
+    for _ in 0..3 {
+        observed.step_observed(&mut host, &mut watch).unwrap();
+    }
     let store = watch.last_change().unwrap();
-    assert_eq!((store.frame, store.before, store.after), (1, 0, 1));
+    assert_eq!((store.frame, store.before, store.after), (3, 0x88, 0x78));
     let pixels = sinks.video.last_frame().unwrap().data.to_vec();
-    sinks.run_frames(1).unwrap();
+    sinks.run_frames(3).unwrap();
     assert_eq!(sinks.video.last_frame().unwrap().data, pixels);
-}
-
-#[test]
-fn synthetic_core_rejects_files() {
-    assert!(TestHost::<Core>::load(Content::Bytes(&[0])).is_err());
 }

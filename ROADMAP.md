@@ -1,9 +1,16 @@
 # PICO-8 acceptance contract
 
-**Candidate still synthetic.** All 25 reviewed games (23,728 steps) passed
-independent FAKE-08 seed1 self-replay. The [pilot](suites/gameplay/README.md#reviewed-pilot)
-also detected a deliberate geometry change. Use the frozen inputs for the
-[port](PLAN.md); no model session is needed.
+The [port](PLAN.md) now runs cartridge programs on a resumable Rust VM.
+The next milestone is exact replay against the pinned FAKE-08 seed1 build.
+Start with the [pilot](suites/gameplay/README.md#reviewed-pilot) and locate
+the first differing frame and channel. Reuse frozen inputs; no model session
+is needed. Reference self-replay is not candidate parity.
+
+Record the font configuration with each comparison. The public fallback
+can change text pixels; use the [private build option](README.md#build-and-test)
+when authorized. Keep comparisons exact even when a difference is expected.
+Track missing language and console calls, rendering and audio differences
+with small original regression fixtures before rerunning affected routes.
 
 ## Scope
 
@@ -15,8 +22,8 @@ count a title screen, demo, second route or synthetic fixture as another game.
 
 ## Evidence for completion
 
-- The same Rust machine runs real cartridge code in both adapters. Replace
-  the synthetic content declaration, controls, benchmark and metadata. Check
+- Check the shared machine through both adapters. Align the starter export
+  metadata with cartridge and save-state requirements. Check
   decode → first guest callback → first visible frame on an original fixture
   and the pilot. Exercise cartridge reload, reset and alternating titles.
 - Every accepted recording has a watched gameplay event and frame, pinned

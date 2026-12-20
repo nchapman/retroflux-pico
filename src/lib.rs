@@ -1,84 +1,99 @@
-//! Native SDK adapter for the synthetic machine.
+//! Native SDK adapter for the FAKE-08 cartridge machine.
 #![forbid(unsafe_code)]
 
+mod audio;
+mod cart;
+mod fixed;
 mod machine;
 #[cfg(feature = "profile")]
 pub mod profile;
+mod runtime;
+mod syntax;
 
-use machine::{HEIGHT, Machine, WIDTH};
+use machine::{Machine, SIZE};
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, Device, Emulator, FrameContext, Geometry,
-    Pixels, Step, StereoSample,
+    Pixels, Step,
 };
 
-const FPS: usize = 60;
-const SAMPLE_RATE: usize = 48_000;
-
-/// Joypad B reverses the bar.
-pub const REVERSE: Control = Control {
-    device: Device::Joypad,
-    index: 0,
-    id: 0,
+/// P1 in guest bit order: left, right, up, down, O, X.
+pub const BUTTONS: [Control; 6] = {
+    const fn joy(id: u32) -> Control {
+        Control {
+            device: Device::Joypad,
+            index: 0,
+            id,
+        }
+    }
+    [joy(6), joy(7), joy(4), joy(5), joy(0), joy(8)]
 };
 
-/// No-content fixture; replace the machine before claiming system support.
+/// One cartridge, guest program and address space per session.
 pub struct Core(Machine);
 
-impl Emulator for Core {
-    const STATE_BYTES: usize = 1;
-
-    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
-        Ok(retroflux_state::encode(&self.0.column, bytes)?)
-    }
-
-    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
-        let column: u8 = retroflux_state::decode(bytes)?;
-        if usize::from(column) >= WIDTH {
-            return Err("invalid column".into());
+impl Core {
+    fn run(
+        &mut self,
+        frame: &mut FrameContext<'_>,
+        store: impl FnMut(usize, u8, u8),
+    ) -> Result<Step, CoreError> {
+        let mut buttons = 0;
+        for (i, button) in BUTTONS.into_iter().enumerate() {
+            if frame.input(0, button) != 0 {
+                buttons |= 1 << i;
+            }
         }
-        self.0.column = column;
-        Ok(())
+        let audio = self.0.audio_due();
+        let mut storage = [0; machine::SAVE_SIZE];
+        frame.copy_save_ram_into(&mut storage)?;
+        if self.0.step(buttons, store, &mut storage)? {
+            frame.copy_save_ram_from(&storage)?;
+        }
+        if audio {
+            frame.write_audio_pairs(&self.0.audio())?;
+        }
+        frame.present(Pixels::Rgb565(&self.0.pixels()));
+        Ok(Step::Continue)
     }
+}
 
+impl Emulator for Core {
+    const STATE_BYTES: usize = machine::STATE_BYTES;
+    const SAVE_RAM_BYTES: usize = machine::SAVE_SIZE;
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        Ok(self.0.save(bytes)?)
+    }
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        Ok(self.0.restore(bytes)?)
+    }
     const INFO: CoreInfo = CoreInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),
-        extensions: &[],
-        supports_no_content: true,
+        extensions: &["png"],
+        supports_no_content: false,
     };
-
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        match content {
-            Content::None => Ok(Self(Machine::default())),
-            Content::Bytes(_) => Err("the synthetic fixture takes no content".into()),
-        }
+        let Content::Bytes(bytes) = content else {
+            return Err("expected a .p8.png cartridge".into());
+        };
+        Ok(Self(Machine::new(bytes)?))
     }
-
     fn av_info(&self) -> AvInfo {
         AvInfo {
             geometry: Geometry {
-                width: WIDTH as u32,
-                height: HEIGHT as u32,
-                aspect_ratio: None,
+                width: SIZE as u32,
+                height: SIZE as u32,
+                aspect_ratio: Some(1.0),
             },
-            frames_per_second: FPS as f64,
-            sample_rate_hz: SAMPLE_RATE as f64,
+            frames_per_second: 60.,
+            sample_rate_hz: 22050.,
         }
     }
-
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        let pixels = self.0.step(frame.input(0, REVERSE) != 0);
-        frame.present(Pixels::Rgb565(&pixels));
-        let samples: [_; SAMPLE_RATE / FPS] = std::array::from_fn(|i| {
-            let left = if i % 100 < 50 { 2048 } else { -2048 };
-            StereoSample { left, right: -left }
-        });
-        frame.write_audio(&samples)?;
-        Ok(Step::Continue)
+        self.run(frame, |_, _, _| {})
     }
-
     fn reset(&mut self) {
-        self.0 = Machine::default();
+        self.0.reset();
     }
 }
 
@@ -89,19 +104,15 @@ impl retroflux_sdk::ObservedEmulator<retroflux_trace::watch::Watch> for Core {
         frame: &mut FrameContext<'_>,
         watch: &mut retroflux_trace::watch::Watch,
     ) -> Result<Step, CoreError> {
-        let location = retroflux_sdk::Location {
-            region: "display",
-            offset: 0,
-        };
-        if watch.target() != location {
-            return Err("expected display byte zero".into());
+        let target = watch.target();
+        if target.region != "ram" || target.offset > 65535 {
+            return Err("expected a RAM byte".into());
         }
         watch.begin_frame();
-        // This fixture commits exactly one column store per step. For a CPU,
-        // instrument the store itself, not a before/after frame comparison.
-        let before = self.0.column;
-        let result = self.run_frame(frame)?;
-        watch.store(location, 0, None, before, self.0.column);
-        Ok(result)
+        self.run(frame, |addr, before, after| {
+            if addr as u64 == target.offset {
+                watch.store(target, target.offset, None, before, after);
+            }
+        })
     }
 }

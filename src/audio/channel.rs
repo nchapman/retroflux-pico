@@ -1,0 +1,276 @@
+use super::{
+    Music, RATE, Sound,
+    synth::{Effects, Noise, Voice, blend},
+};
+
+pub(super) struct Controls {
+    pub dt: f64,
+    octave_down: bool,
+    forced: [bool; 4],
+    distort: u8,
+}
+
+impl Controls {
+    pub fn read(ram: &[u8], index: usize) -> Self {
+        let bit = 1 << index;
+        let high = bit << 4;
+        let [rate, echo, clip, damp] = [ram[0x5f40], ram[0x5f41], ram[0x5f42], ram[0x5f43]];
+        Self {
+            dt: if rate & bit != 0 { 0.5 } else { 1.0 } / RATE,
+            octave_down: rate & high != 0,
+            forced: [
+                echo & high != 0,
+                echo & bit != 0,
+                damp & high != 0,
+                damp & bit != 0,
+            ],
+            distort: (clip >> index) & 0x11,
+        }
+    }
+
+    fn pcm(&self, signal: f32) -> i32 {
+        let x = (signal.clamp(-0.99, 0.99) * 32767.99) as i32;
+        let quantized = match self.distort {
+            0 => return x,
+            0x10 if x < 0 => x - 4096,
+            _ => x,
+        };
+        i32::from((quantized / 4096 * 0x1249) as i16)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub(super) struct Cursor {
+    pub id: Option<u8>,
+    #[serde(with = "super::clock")]
+    pub position: f64,
+    #[serde(with = "super::clock")]
+    elapsed: f64,
+    prev_key: u8,
+    prev_volume: f32,
+}
+
+fn hz(key: u8) -> f32 {
+    440.0 * ((f32::from(key) - 33.0) / 12.0).exp2()
+}
+
+struct Playback {
+    pitch: f32,
+    length: f64,
+    music: bool,
+    release: bool,
+}
+
+impl Cursor {
+    fn advance(&mut self, ram: &[u8], voice: &mut Voice, control: &Controls, play: Playback) {
+        let Some(id) = self.id else {
+            return;
+        };
+        let sound = Sound::read(ram, id);
+        let speed = sound.speed().max(1);
+        let rate = RATE / (183.0 * f64::from(speed));
+        let step = rate * control.dt;
+        let pos = self.position;
+        self.position += step;
+        self.elapsed += step;
+        if !play.release {
+            self.position = sound.wrap(self.position);
+        }
+        if pos < 32.0 {
+            let n = pos as usize;
+            let lo = sound.0[n * 2];
+            let hi = sound.0[n * 2 + 1];
+            let key = lo & 63;
+            let volume = f32::from(hi >> 1 & 7) / 7.0;
+            if volume > 0.0 {
+                voice.key = key;
+                voice.frequency = hz(key) * play.pitch;
+                voice.volume = volume;
+                voice.instrument = lo >> 6 | (hi & 1) << 2;
+                voice.custom = hi & 128 != 0;
+                voice.filters = sound.0[64];
+                voice.music = play.music;
+                let t = pos.fract() as f32;
+                match hi >> 4 & 7 {
+                    1 => {
+                        voice.frequency = blend(hz(self.prev_key), voice.frequency, t);
+                        if self.prev_volume > 0.0 {
+                            voice.volume = blend(self.prev_volume, volume, t);
+                        }
+                    }
+                    2 => {
+                        let wobble = ((7.5 * pos / rate).fract() - 0.5).abs() - 0.25;
+                        voice.frequency =
+                            blend(voice.frequency, voice.frequency * 1.0594631, wobble as f32);
+                    }
+                    3 => voice.frequency *= 1.0 - t,
+                    4 => voice.volume *= t,
+                    5 => voice.volume *= 1.0 - t,
+                    fx @ (6 | 7) => {
+                        let multiplier = (if speed <= 8 { 8 } else { 4 }) >> (fx - 6);
+                        let sub = (f64::from(multiplier) * 7.5 * pos / rate) as usize & 3;
+                        voice.frequency = hz(sound.0[((n & !3) + sub) * 2] & 63);
+                    }
+                    _ => {}
+                }
+                if control.octave_down {
+                    voice.frequency *= 0.5;
+                }
+                voice.advance(control.dt);
+            }
+            if n != self.position as usize {
+                self.prev_key = key;
+                self.prev_volume = volume;
+            }
+        }
+        // Length counts elapsed notes, not the absolute position after
+        // an offset or wrap. Music does not trim trailing silent notes.
+        let mut end = if play.length > 0.0 { play.length } else { 32.0 };
+        let mut bounded = play.length > 0.0 || !sound.looping();
+        if !play.music {
+            if let Some(stop) = sound.cutoff() {
+                end = end.min(f64::from(stop));
+                bounded = true;
+            }
+            if !sound.looping() {
+                let last = (0..32)
+                    .rfind(|n| sound.0[n * 2 + 1] & 14 != 0)
+                    .map_or(0, |n| n + 1);
+                end = end.min(last as f64);
+            }
+        }
+        if bounded && self.elapsed >= end {
+            self.id = None;
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub(super) struct Channel {
+    pub main: Cursor,
+    pub music: bool,
+    pub pending: Option<u8>,
+    pub release: bool,
+    length: f64,
+    custom: Cursor,
+    previous: (u8, u8),
+    voice: Voice,
+    tail: Voice,
+    fade: f32,
+    effects: Effects,
+}
+
+impl Channel {
+    pub fn launch(&mut self, id: u8, position: f64, length: f64, music: bool) {
+        self.main = Cursor {
+            id: Some(id),
+            position: position.max(0.0),
+            prev_key: 24,
+            ..Cursor::default()
+        };
+        self.length = length;
+        self.music = music;
+        self.release = false;
+        self.previous = (255, 255);
+    }
+
+    fn resume(&mut self, ram: &[u8], tick: f64) {
+        let Some(id) = self.pending.take() else {
+            return;
+        };
+        let sound = Sound::read(ram, id);
+        let mut pos = tick / f64::from(sound.speed().max(1));
+        if sound.looping() && !self.release {
+            pos = sound.wrap(pos);
+        } else if pos > 32.0 {
+            return;
+        }
+        self.launch(id, f64::from(pos as f32), 0.0, true);
+    }
+
+    fn play(&mut self, ram: &[u8], control: &Controls, voice: &mut Voice) -> bool {
+        let before = self.main.position;
+        let play = Playback {
+            pitch: 1.0,
+            length: self.length,
+            music: self.music,
+            release: self.release,
+        };
+        self.main.advance(ram, voice, control, play);
+        let note = (voice.instrument, voice.key);
+        let changed = self.previous != note;
+        self.previous = note;
+        if voice.volume <= 0.0 {
+            return false;
+        }
+        if !voice.custom {
+            return true;
+        }
+        let after = self.main.position;
+        if changed
+            || after < before
+            || (self.custom.id.is_none() && before.floor() != after.floor())
+        {
+            self.custom.id = Some(voice.instrument);
+            self.custom.position = 0.0;
+            self.custom.elapsed = 0.0;
+        }
+        // Custom instruments use a second cursor, never recurse. Replace
+        // the parent oscillator's phase advance with the child's.
+        voice.phase = self.voice.phase;
+        let gain = voice.volume;
+        let child = Playback {
+            pitch: voice.frequency / hz(24),
+            length: 0.0,
+            music: false,
+            release: false,
+        };
+        self.custom.advance(ram, voice, control, child);
+        voice.volume *= gain;
+        // A silent child can still clock the noise generator.
+        true
+    }
+
+    pub fn sample(
+        &mut self,
+        ram: &[u8],
+        control: &Controls,
+        music: &Music,
+        noise: &mut Noise,
+        paused: bool,
+    ) -> i32 {
+        let mut next = self.voice.silent();
+        let mut signal = 0.0;
+        if !paused {
+            if self.main.id.is_none() {
+                self.resume(ram, music.tick);
+            }
+            if self.play(ram, control, &mut next) {
+                signal = next.output(noise, music.gain);
+            }
+        }
+        if next.changed(&self.voice) {
+            if self.fade <= 0.0 {
+                self.tail = self.voice.clone();
+            }
+            self.fade = 1.0;
+            next.phase = next.phase.fract();
+        }
+        self.voice = next;
+        let mut sends = self.voice.sends();
+        if self.fade > 0.0 {
+            self.tail.advance(control.dt);
+            signal = blend(signal, self.tail.output(noise, music.gain), self.fade);
+            for (send, old) in sends.iter_mut().zip(self.tail.sends()) {
+                *send = blend(*send, old, self.fade);
+            }
+            self.fade -= (130.0 * control.dt) as f32;
+        }
+        for (send, forced) in sends.iter_mut().zip(control.forced) {
+            if forced {
+                *send = 1.0;
+            }
+        }
+        control.pcm(self.effects.process(signal, sends))
+    }
+}

@@ -1,0 +1,298 @@
+//! FAKE-08 814991a audio (jtothebell and contributors, MIT), including
+//! Zepto-8 playback, synth and filters (Sam Hocevar, 2016–2024, WTFPL 2).
+//! See NOTICE-FAKE-08. The host drains one block every other 60 Hz frame.
+mod channel;
+mod synth;
+#[cfg(test)]
+mod tests;
+
+use channel::Channel;
+use synth::Noise;
+
+const RATE: f64 = 22050.0;
+const TICKS_PER_SECOND: f64 = RATE / 183.0;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub(crate) struct Audio {
+    music: Music,
+    channels: [Channel; 4],
+    noise: Noise,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Music {
+    pattern: i32,
+    count: i16,
+    reserved: u8,
+    #[serde(with = "clock")]
+    tick: f64,
+    duration: f64,
+    gain: f32,
+    slope: f32,
+}
+
+// Decimal save formats can round f64 by one ulp, which changes the sample
+// at which a cursor crosses a note boundary. Preserve the clock bits.
+mod clock {
+    pub fn serialize<S: serde::Serializer>(value: &f64, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_u64(value.to_bits())
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+        let value = f64::from_bits(serde::Deserialize::deserialize(input)?);
+        if !value.is_finite() {
+            return Err(serde::de::Error::custom("invalid audio clock"));
+        }
+        Ok(value)
+    }
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Self {
+            pattern: -1,
+            count: -1,
+            reserved: 0,
+            tick: -1.0,
+            duration: 0.0,
+            gain: 0.0,
+            slope: 0.0,
+        }
+    }
+}
+
+// Both music and effects read from live RAM, including mid-note edits.
+struct Sound<'a>(&'a [u8]);
+
+impl<'a> Sound<'a> {
+    fn read(ram: &'a [u8], id: u8) -> Self {
+        let start = 0x3200 + usize::from(id & 63) * 68;
+        Self(&ram[start..start + 68])
+    }
+
+    fn speed(&self) -> u8 {
+        self.0[65]
+    }
+
+    fn looping(&self) -> bool {
+        self.0[66] < self.0[67]
+    }
+
+    fn wrap(&self, pos: f64) -> f64 {
+        let start = f64::from(self.0[66]);
+        let end = f64::from(self.0[67]);
+        if end > start && pos >= end {
+            (pos - start) % (end - start) + start
+        } else {
+            pos
+        }
+    }
+
+    fn cutoff(&self) -> Option<u8> {
+        (self.0[67] == 0 && self.0[66] != 0).then_some(self.0[66])
+    }
+}
+
+fn pattern(ram: &[u8], id: i32) -> &[u8] {
+    let start = 0x3100 + (id as usize & 63) * 4;
+    &ram[start..start + 4]
+}
+
+fn duration(ram: &[u8], tracks: &[u8]) -> f64 {
+    // The first non-looping track sets the duration; otherwise the slowest loop wins.
+    let mut ticks = 0;
+    for &track in tracks.iter().filter(|&&track| track & 64 == 0) {
+        let sound = Sound::read(ram, track);
+        let speed = u16::from(sound.speed());
+        if !sound.looping() {
+            if speed > 0 {
+                ticks = speed * u16::from(sound.cutoff().unwrap_or(32).min(32));
+            }
+            break;
+        }
+        ticks = ticks.max(speed * 32);
+    }
+    if ticks == 0 { 32.0 } else { f64::from(ticks) }
+}
+
+impl Audio {
+    pub(crate) fn call(&mut self, ram: &[u8], name: &str, args: &[i32]) -> Option<Vec<i32>> {
+        let arg = |i: usize, fallback| args.get(i).map_or(fallback, |x| x >> 16);
+        let id = arg(0, 0);
+        let value = match name {
+            "sfx" => self.sfx(ram, id, arg(1, -1), arg(2, 0), arg(3, -1)),
+            "music" => {
+                let ms = arg(1, 0) as f32;
+                if id == -1 {
+                    self.music.slope = if ms > 0.0 {
+                        -self.music.gain * (1000.0 / ms)
+                    } else {
+                        f32::MIN
+                    };
+                } else if (0..64).contains(&id) {
+                    self.music.count = 0;
+                    self.music.reserved = arg(2, 0) as u8 & 15;
+                    (self.music.gain, self.music.slope) = if ms > 0.0 {
+                        (0.0, 1000.0 / ms)
+                    } else {
+                        (1.0, 0.0)
+                    };
+                    self.start_pattern(ram, id);
+                }
+                return Some(vec![]);
+            }
+            "stat" => self.stat(id)?,
+            _ => return None,
+        };
+        Some(vec![value << 16])
+    }
+
+    fn stat(&self, code: i32) -> Option<i32> {
+        let code = match code {
+            46..=56 => code - 30,
+            _ => code,
+        };
+        Some(match code {
+            16..=19 => self.channels[(code - 16) as usize]
+                .main
+                .id
+                .map_or(-1, i32::from),
+            20..=23 => {
+                let cursor = &self.channels[(code - 20) as usize].main;
+                cursor.id.map_or(-1, |_| cursor.position as i32)
+            }
+            24 => self.music.pattern,
+            25 => i32::from(self.music.count),
+            26 => self.music.tick as i32,
+            _ => return None,
+        })
+    }
+
+    fn sfx(&mut self, ram: &[u8], id: i32, channel: i32, offset: i32, length: i32) -> i32 {
+        if !(-2..64).contains(&id) || !(-2..4).contains(&channel) || offset > 31 {
+            return 0;
+        }
+        if channel == -2 || id < 0 {
+            for (i, ch) in self.channels.iter_mut().enumerate() {
+                if channel == -2 {
+                    if ch.main.id == Some(id as u8) {
+                        ch.main.id = None;
+                    }
+                } else if !ch.music && (channel == -1 || channel == i as i32) {
+                    if id == -2 {
+                        ch.release = true;
+                    } else {
+                        ch.main.id = None;
+                    }
+                }
+            }
+            return 0;
+        }
+        let id = id as u8;
+        let index = if channel == -1 {
+            let Some(index) = self.select(ram, id) else {
+                return 0;
+            };
+            index
+        } else {
+            channel as usize
+        };
+        for ch in &mut self.channels {
+            if ch.main.id == Some(id) {
+                ch.main.id = None;
+            }
+        }
+        let ch = &mut self.channels[index];
+        if ch.music && ch.main.id.is_some() {
+            ch.pending = ch.main.id;
+        }
+        ch.launch(id, offset.max(0) as f64, length.max(0) as f64, false);
+        index as i32
+    }
+
+    fn select(&self, ram: &[u8], id: u8) -> Option<usize> {
+        let free = (0..4).filter(|i| self.music.reserved & (1 << i) == 0);
+        // Prefer vacant/repeated channels, then music. Steal the fastest
+        // effect as a last resort, breaking ties in favour of higher indices.
+        free.min_by_key(|&i| {
+            let ch = &self.channels[i];
+            match ch.main.id {
+                None => (0, 0, 0),
+                Some(n) if n == id => (0, 0, 0),
+                Some(_) if ch.music => (1, 0, 0),
+                Some(n) => (2, Sound::read(ram, n).speed(), 3 - i),
+            }
+        })
+    }
+
+    fn start_pattern(&mut self, ram: &[u8], id: i32) {
+        for ch in &mut self.channels {
+            if ch.music {
+                ch.main.id = None;
+                ch.pending = None;
+            }
+        }
+        if !(0..64).contains(&id) {
+            self.music = Music {
+                gain: self.music.gain,
+                slope: self.music.slope,
+                ..Music::default()
+            };
+            return;
+        }
+        let tracks = pattern(ram, id);
+        self.music.pattern = id;
+        self.music.tick = 0.0;
+        self.music.duration = duration(ram, tracks);
+        for (ch, &track) in self.channels.iter_mut().zip(tracks) {
+            if track & 64 != 0 {
+                continue;
+            }
+            if ch.main.id.is_some() {
+                ch.pending = Some(track & 63);
+            } else {
+                ch.launch(track & 63, 0.0, 0.0, true);
+            }
+        }
+    }
+
+    fn advance_music(&mut self, ram: &[u8], dt: f64) {
+        let m = &mut self.music;
+        m.tick += TICKS_PER_SECOND * dt;
+        m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).clamp(0.0, 1.0);
+        if m.slope < 0.0 && m.gain == 0.0 {
+            self.start_pattern(ram, -1);
+            return;
+        }
+        if m.tick < m.duration {
+            return;
+        }
+        let tracks = pattern(ram, m.pattern);
+        let mut next = m.pattern + 1;
+        if tracks[2] & 128 != 0 {
+            next = -1;
+        } else if tracks[1] & 128 != 0 {
+            next = m.pattern;
+            while next > 0 && pattern(ram, next)[0] & 128 == 0 {
+                next -= 1;
+            }
+        }
+        m.count = m.count.wrapping_add(1);
+        self.start_pattern(ram, next);
+    }
+
+    pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {
+        let paused = ram[0x5f2f] == 1;
+        let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
+        std::array::from_fn(|_| {
+            if !paused && (0..64).contains(&self.music.pattern) {
+                self.advance_music(ram, controls[0].dt);
+            }
+            let mut mix = 0;
+            for (ch, control) in self.channels.iter_mut().zip(&controls) {
+                mix += ch.sample(ram, control, &self.music, &mut self.noise, paused);
+            }
+            [mix.clamp(-32767, 32767) as i16; 2]
+        })
+    }
+}

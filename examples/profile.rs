@@ -1,4 +1,5 @@
 //! Capture one synthetic route for offline Lab analysis. Not a hardware benchmark.
+mod support;
 use native_retroflux_pico::Core;
 use retroflux_sdk::{Content, CoreError, Step};
 use retroflux_test_host::{TestHost, bench};
@@ -9,12 +10,13 @@ const FRAMES: usize = 120;
 
 fn main() -> Result<(), CoreError> {
     let mut args = std::env::args_os().skip(1);
-    let mut host = TestHost::<Core>::load_counting(Content::None)?;
+    let cart = support::cart(b"function _draw() cls(1) pset(64,64,8) end");
+    let mut host = TestHost::<Core>::load_counting(Content::Bytes(&cart))?;
     // The public SDK pin provides the verification replay through bench::run.
     // Discard its aggregate timing; only the separate timing build supplies trials.
     let digest = bench::run::<Core>(
-        "bar",
-        Content::None,
+        "draw",
+        Content::Bytes(&cart),
         bench::Inputs::Synthetic {
             warmup: 0,
             frames: FRAMES,
@@ -27,8 +29,8 @@ fn main() -> Result<(), CoreError> {
         "revision": env!("CARGO_PKG_VERSION"),
         "toolchain": "synthetic demo",
         "cases": [{
-            "name": "synthetic/bar",
-            "content_id": "0".repeat(64), // No cartridge.
+            "name": "synthetic/draw",
+            "content_id": blake3::hash(&cart).to_hex().to_string(),
             "recording_checksum": "0".repeat(64), // No recording.
             "digest": digest,
             "first": 1,

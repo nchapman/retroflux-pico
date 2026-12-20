@@ -1,0 +1,298 @@
+use super::{Args, Bus, DRAW, Ram, one};
+
+impl Ram {
+    fn sheet(&self) -> usize {
+        match self.0[0x5f54] {
+            page @ (0x60 | 0x80..=0xe0) => usize::from(page) << 8,
+            _ => 0,
+        }
+    }
+
+    fn map_size(&self) -> [i32; 2] {
+        let page = i32::from(self.0[0x5f56]);
+        let size = if page >= 128 {
+            (256 - page) * 256
+        } else {
+            8192
+        };
+        let width = match self.0[0x5f57] {
+            0 => 256,
+            w => w.into(),
+        };
+        [width, size / width]
+    }
+
+    fn cell(&self, x: i32, y: i32) -> Option<usize> {
+        let [w, h] = self.map_size();
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return None;
+        }
+        let offset = (y * w + x) as usize;
+        Some(match self.0[0x5f56] {
+            page @ 0x80.. => (usize::from(page) << 8) + offset,
+            _ if offset < 4096 => 0x2000 + offset,
+            _ => offset, // shared with the bottom half of the sheet
+        })
+    }
+}
+
+impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
+    pub(super) fn sprites(&mut self, name: &str, a: &Args<'_>) -> Vec<i32> {
+        let (x, y) = (a.trunc(0), a.trunc(1));
+        let argc = a.0.len();
+        match name {
+            "fget" | "fset" => {
+                let addr = 0x3000 + usize::from(a.byte(0));
+                let old = self.ram.0[addr];
+                let bit = 1u8.checked_shl(a.byte(1).into()).unwrap_or(0);
+                if name == "fget" {
+                    return one(if argc == 1 {
+                        old
+                    } else {
+                        u8::from(old & bit != 0)
+                    });
+                }
+                self.write(
+                    addr,
+                    if argc < 3 {
+                        a.byte(1)
+                    } else if a.flag(2) {
+                        old | bit
+                    } else {
+                        old & !bit
+                    },
+                );
+            }
+            "sget" | "sset" => {
+                let (x, y) = (x & 255, y & 255);
+                let base = self.ram.sheet();
+                if name == "sget" {
+                    return one(self.ram.nibble(base, x, y).unwrap_or(0));
+                }
+                if x < 128 && y < 128 {
+                    let addr = base + (y * 64 + x / 2) as usize;
+                    let shift = (x & 1) * 4;
+                    self.write(
+                        addr,
+                        (self.ram.0[addr] & !(15 << shift)) | ((a.trunc(2) as u8 & 15) << shift),
+                    );
+                }
+            }
+            "mget" | "mset" => {
+                let cell = self.ram.cell(x, y);
+                if name == "mget" {
+                    return one(cell.map_or(0, |addr| self.ram.0[addr]));
+                }
+                if let Some(addr) = cell {
+                    self.write(addr, a.trunc(2) as u8);
+                }
+            }
+            "map" | "mapdraw" => self.draw_map(a),
+            "spr" if argc >= 3 => {
+                let size = |i| (a.0.get(i).copied().unwrap_or(1 << 16) << 3) >> 16;
+                let (w, h) = (size(3), size(4));
+                if w > 0 && h > 0 {
+                    let src = [x % 16 * 8, x / 16 * 8, w, h];
+                    if a.flag(5) {
+                        self.flipped_spr(src, [y, a.trunc(2)], a.flag(6));
+                    } else {
+                        self.blit(src, [y, a.trunc(2), w, h], [false, a.flag(6)]);
+                    }
+                }
+            }
+            "sspr" if argc >= 6 => {
+                let (w, h) = (a.trunc(2), a.trunc(3));
+                self.blit(
+                    [x, y, w, h],
+                    [a.trunc(4), a.trunc(5), a.trunc_or(6, w), a.trunc_or(7, h)],
+                    [a.flag(8), a.flag(9)],
+                );
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn draw_map(&mut self, a: &Args<'_>) {
+        let [cx, cy] = self.ram.camera_xy();
+        let [l, t, r, b] = self.ram.bounds();
+        let [w, h] = self.ram.map_size();
+        let (sx, sy) = (a.trunc(2), a.trunc(3));
+        let layer = a.trunc(6) as u8;
+        // Restrict to intersecting tiles before iterating even if the caller
+        // asks for a 32767 x 32767 tile map.
+        let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.trunc_or(4, w));
+        let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.trunc_or(5, h));
+        for j in rows {
+            for i in cols.clone() {
+                let Some(addr) = self.ram.cell(a.trunc(0) + i, a.trunc(1) + j) else {
+                    continue;
+                };
+                let tile = self.ram.0[addr];
+                if tile == 0 || (layer != 0 && self.ram.0[0x3000 + usize::from(tile)] & layer == 0)
+                {
+                    continue;
+                }
+                let n = i32::from(tile);
+                self.blit(
+                    [n % 16 * 8, n / 16 * 8, 8, 8],
+                    [sx + i * 8, sy + j * 8, 8, 8],
+                    [false; 2],
+                );
+            }
+        }
+    }
+
+    // FAKE-08's copySpriteToScreen reverses packed pairs, not individual
+    // pixels. spr starts on a byte boundary even after a flipped left clip.
+    fn flipped_spr(&mut self, src: [i32; 4], dst: [i32; 2], flip_y: bool) {
+        let [sx, sy, w, h] = src;
+        let [cx, cy] = self.ram.camera_xy();
+        let [l, t, r, b] = self.ram.bounds();
+        let (dx, dy) = (dst[0] - cx, dst[1] - cy);
+        let end = r.min(dx + w);
+        let sheet = self.ram.sheet();
+        for y in t.max(dy)..b.min(dy + h) {
+            let v = sy + if flip_y { h - 1 - (y - dy) } else { y - dy };
+            if !(0..128).contains(&v) {
+                continue;
+            }
+            let mut x = l.max(dx);
+            while x < end {
+                let u = sx + w - 1 - (x - dx);
+                if !(0..128).contains(&u) {
+                    x += 1;
+                    continue;
+                }
+                let pair = self.ram.0[sheet + (v * 64 + u / 2) as usize];
+                // An odd final pair still writes its low nibble past the clip.
+                self.sprite_pixel(x + 1, y, pair & 15);
+                if x + 1 < end {
+                    self.sprite_pixel(x, y, pair >> 4);
+                }
+                x += 2;
+            }
+        }
+    }
+
+    fn blit(&mut self, src: [i32; 4], dst: [i32; 4], flip: [bool; 2]) {
+        let [cx, cy] = self.ram.camera_xy();
+        let [l, t, r, b] = self.ram.bounds();
+        let [sx, sy, sw, sh] = src;
+        let [dx, dy, dw, dh] = dst;
+        if dw == 0 || dh == 0 {
+            return;
+        }
+        let x0 = dx - cx + dw.min(0);
+        let y0 = dy - cy + dh.min(0);
+        let sample_x = sampler(sx, sw, dw, flip[0]);
+        let sample_y = sampler(sy, sh, dh, flip[1]);
+        let sheet = self.ram.sheet();
+        for y in t.max(y0)..b.min(y0 + dh.abs()) {
+            let v = sample_y(y - y0);
+            for x in l.max(x0)..r.min(x0 + dw.abs()) {
+                if let Some(color) = self.ram.nibble(sheet, sample_x(x - x0), v) {
+                    self.sprite_pixel(x, y, color);
+                }
+            }
+        }
+    }
+
+    // Unlike pen primitives, sprites observe transparency and ignore fillp.
+    fn sprite_pixel(&mut self, x: i32, y: i32, color: u8) {
+        let mapped = self.ram.0[DRAW + usize::from(color)];
+        if mapped > 15 {
+            return;
+        }
+        // COMBINED_IDX uses OR, which matters for a trailing write at x=128.
+        let addr = self.ram.screen() + ((y << 6) | (x >> 1)) as usize;
+        let shift = (x & 1) * 4;
+        let mask = self.ram.0[0x5f5e];
+        let keep = self.ram.0[addr] & !((mask & 15) << shift);
+        self.write(addr, keep | ((mapped & mask & (mask >> 4)) << shift));
+    }
+}
+
+// A signed destination extent mirrors the image around its anchor. Keep
+// the truncated 16.16 sampling stride, including for nonintegral scales.
+fn sampler(origin: i32, extent: i32, dest: i32, flip: bool) -> impl Fn(i32) -> i32 {
+    let size = i64::from(extent) << 16;
+    let stride = size / i64::from(dest.abs());
+    let reverse = flip ^ (dest < 0);
+    move |n| {
+        let pos = if reverse {
+            size - i64::from(n + 1) * stride
+        } else {
+            i64::from(n) * stride
+        };
+        origin + (pos >> 16) as i32
+    }
+}
+
+impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
+    // FAKE-08's Zepto-8-derived tline samples the original sheet, not the
+    // selected sprite bank. Texture units are map cells, not sheet pixels.
+    pub(super) fn texture_line(&mut self, a: &Args<'_>) {
+        let [l, t, r, b] = self.ram.bounds();
+        if a.0.len() < 6 || l >= r || t >= b {
+            return;
+        }
+        let [cx, cy] = self.ram.camera_xy();
+        let (x0, y0) = (a.int(0) - cx, a.int(1) - cy);
+        let (dx, dy) = (a.int(2) - a.int(0), a.int(3) - a.int(1));
+        let steep = dy.abs() > dx.abs();
+        let (start, major, minor, change, lo, hi) = if steep {
+            (y0, dy, x0, dx, t, b - 1)
+        } else {
+            (x0, dx, y0, dy, l, r - 1)
+        };
+        let first = start.clamp(lo, hi);
+        let last = (start + major).clamp(lo, hi);
+        let mut uv = [a.0[4], a.0[5]];
+        let step = if a.0.len() >= 8 {
+            [a.0[6], a.0[7]]
+        } else {
+            [0x2000, 0]
+        };
+        let masks = [0x5f38, 0x5f39].map(|i| match self.ram.0[i] {
+            0 => 0xffffff,
+            n => (i32::from(n) << 16) - 1,
+        });
+        let mut advance = (first - start).abs();
+        for n in 0..=(last - first).abs() {
+            for i in 0..2 {
+                let next = uv[i].wrapping_add(step[i].wrapping_mul(advance));
+                uv[i] = (uv[i] & !masks[i]) | (next & masks[i]);
+            }
+            advance = 1;
+            let u = first + n * major.signum();
+            let v = if n == 0 || dx == 0 {
+                if steep {
+                    minor.clamp(l, r - 1)
+                } else {
+                    minor.clamp(t, b - 1)
+                }
+            } else {
+                (minor as f32 + (u - start) as f32 / major as f32 * change as f32) as i32
+            };
+            let (x, y) = if steep { (v, u) } else { (u, v) };
+            if !(l..r).contains(&x) || !(t..b).contains(&y) {
+                continue;
+            }
+            let mx = i32::from(self.ram.0[0x5f3a]) + ((uv[0] & masks[0]) >> 16);
+            let my = i32::from(self.ram.0[0x5f3b]) + ((uv[1] & masks[1]) >> 16);
+            let Some(cell) = self.ram.cell(mx, my) else {
+                continue;
+            };
+            let index = i32::from(self.ram.0[cell]);
+            if index == 0 {
+                continue;
+            }
+            let sx = index % 16 * 8 + ((uv[0] >> 13) & 7);
+            let sy = index / 16 * 8 + ((uv[1] >> 13) & 7);
+            if let Some(color) = self.ram.nibble(0, sx, sy) {
+                self.sprite_pixel(x, y, color);
+            }
+        }
+    }
+}

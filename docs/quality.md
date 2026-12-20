@@ -1,13 +1,16 @@
 # Checking retroflux-pico
 
-The starter machine in `src/machine.rs` generates a moving bar. The SDK
-adapter in `src/lib.rs` owns host callbacks; `libretro/` exports it. Replace
-the fixture and the no-content benchmark together. Document the CPU, bus,
-clock, cartridge, state codec and option owners as you add them.
+The SDK adapter in `src/lib.rs` owns host callbacks; `libretro/` exports it.
+`src/cart.rs` decodes PNG cartridges. `src/syntax/` parses guest code and
+`src/runtime/` compiles and executes it on a resumable stack VM. `src/fixed.rs`
+implements 16.16 arithmetic. `src/machine.rs` schedules the VM and checkpoints
+its state alongside RAM, input and audio. See `src/machine/ram/` for graphics
+and text, and `src/audio/` for synthesis and channel state.
 
 ## Public checks
 
-Start with `mise run check`. The two lint reviews, `mise run lint:strict`
+Leave `PICO_FONT` unset for public checks. Start with `mise run check`.
+The two lint reviews, `mise run lint:strict`
 and `mise run lint:complexity`, are advisory. Inspect panic paths and large
 functions in context. Explain surprising timing constants with a regression
 test. For a fast path, compare against simple execution both inside its safe
@@ -24,6 +27,28 @@ window and at the first event that must stop it.
   [the policy](../deny.toml) on lockfile changes. The license check excludes
   unpublished packages, including this workspace and the pinned SDK. Review
   those manually and resolve distribution rights separately.
+
+## Cartridge and lifecycle checks
+
+- [Power-on](../tests/power.rs) separates load, initialization and the first
+  30 Hz draw. [Headless tests](../tests/headless.rs) exercise callback timing,
+  input, reset, suspended closures and rejection of corrupt or wrong-cart states.
+- [Persistence tests](../tests/persistence.rs) distinguish state-only restore
+  with live `cartdata` from full-context rollback and test process restart
+  and storage isolation.
+- The [export comparison](../tests/adapter/export.rs) is ignored by default.
+  It builds and loads a fresh release library in a temporary directory.
+  Run it separately from a trusted checkout:
+
+  ```sh
+  mise exec -- cargo test --locked --release --test adapter -- --ignored
+  ```
+
+  It compares output and checkpoints against uninterrupted native execution
+  using generated cartridges with input, active sound and `flip()` yields.
+  Agreement between adapters does not establish FAKE-08 compatibility. Use
+  [frozen replay](../ROADMAP.md) for that, recording whether the build used
+  the [optional private font](../README.md#build-and-test).
 
 ## Comparing throughput
 
@@ -72,17 +97,15 @@ per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
 Normal exports must not enable `profile`. Use frozen routes for performance
 comparisons, keep captures private, and treat work counts as leads, not time.
 
-## Extending the fixture
+## Extending the fixtures
 
-- The [adapter](../src/lib.rs) decodes and validates the one-byte column
-  before committing it. Pin exact bytes, reject invalid values, and replay
-  after a checkpoint as in [the headless tests](../tests/headless.rs).
-  Keep host-owned battery data out of snapshots.
-- `mise run test` also enables `diagnostics`. The display watch records
-  one real store per step. For a CPU, observe at the bus, resolve physical
-  aliases at access time, and leave unknown instruction PCs absent. Keep
+- Validate a checkpoint before committing it and replay after restore as in
+  the headless tests. Keep host-owned save storage separate from guest RAM.
+- `mise run test` also enables `diagnostics`. The RAM watch records
+  committed guest stores, including packed framebuffer updates. Resolve
+  aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
-- The no-content probe rejects cartridge inputs. When the core can load a
-  cartridge, add `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/native-workloads.md).
+- The native benchmark uses a generated draw callback. For gameplay, add
+  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Use `bench:suite` on frozen,
   verified routes for gameplay timing. Never commit workload JSON.

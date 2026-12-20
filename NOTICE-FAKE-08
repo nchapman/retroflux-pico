@@ -1,0 +1,100 @@
+Source credits for the Rust port
+
+FAKE-08 by jtothebell and contributors (MIT)
+https://github.com/jtothebell/fake-08/tree/814991a2571ad3970e386cef48f3b148aa1c27b9
+
+The Rust port follows FAKE-08's cartridge decoding (cart.cpp), memory and
+scheduling (PicoRam.h, vm.cpp, platform/libretro/libretro.cpp), guest API
+(p8GlobalLuaFunctions.h, picoluaapi.cpp), graphics and text (graphics.cpp,
+hostVmShared.h, printHelper.cpp), and audio (Audio.cpp, synth.cpp, filter.cpp).
+Component credits below follow the pinned README, LICENSE.MD and file headers.
+
+Lua and z8lua (MIT)
+Copyright (C) 1994-2015 Lua.org, PUC-Rio.
+https://github.com/jtothebell/z8lua/tree/e6928578d46b61fd5ea30cfcf547e855a30a0553
+FAKE-08 uses a fork of Sam Hocevar's z8lua. The Rust compiler and resumable
+VM use it as a language reference, not an embedded Lua runtime. See the
+separate Zepto-8 terms for fix32.h and lpico8lib.c.
+
+tac08 by 0xcafed00d and contributors (MIT)
+https://github.com/0xcafed00d/tac08
+FAKE-08 credits tac08 for earlier cartridge parsing, sprite blitting and
+stretch blitting (blitter, stretch_blitter), and diagonal line drawing.
+
+Zepto-8 by Sam Hocevar (WTFPL 2)
+https://github.com/samhocevar/zepto8
+FAKE-08 credits Zepto-8 for PXA decompression (src/pico8/code.cpp at
+b1a13516945c49e47495c739e6a43a241ad99291), guest loop glue, optimized
+line drawing, textured lines (tline), sound playback, synthesis and filters.
+Copyright © Sam Hocevar <sam@hocevar.net>:
+  2016–2020  synth.h, filter.h
+  2017–2020  synth.cpp
+  2017–2024  filter.cpp
+  2016–2024  z8lua/fix32.h, z8lua/lpico8lib.c
+
+PicoLove by gamax92 and contributors (zlib)
+https://github.com/gamax92/picolove
+FAKE-08's README also credits PicoLove for the noise instrument. The Rust
+synthesizer follows the pinned synth.cpp, not an original PicoLove release.
+
+No upstream BIOS, font, cartridge or oval drawing implementation is included.
+FAKE-08 separately credits https://stackoverflow.com/a/8448181 (CC BY-SA 3.0)
+for its oval routines. The default Rust lettering is original. These notices
+do not grant rights to any privately supplied font or game.
+
+MIT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+zlib
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+claim that you wrote the original software. If you use this software
+in a product, an acknowledgment in the product documentation would be
+appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source
+distribution.
+
+WTFPL 2
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
