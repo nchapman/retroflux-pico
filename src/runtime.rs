@@ -455,7 +455,7 @@ impl Vm {
         let b = self.pop()?;
         let a = self.pop()?;
         if let Some(f) = self.operator(op, &a, &b)? {
-            self.invoke(program, f, vec![a, b], Results::One)
+            self.invoke_args(program, f, &mut [a, b], Results::One)
         } else {
             let v = self.binary(op, a, b)?;
             self.push(v)
@@ -704,15 +704,6 @@ impl Vm {
         self.frames[caller].stack = stack;
         Ok(false)
     }
-    fn invoke(
-        &mut self,
-        program: &Program,
-        id: Id,
-        mut args: Vec<Value>,
-        results: Results,
-    ) -> Answer<()> {
-        self.invoke_args(program, id, &mut args, results)
-    }
     fn invoke_args(
         &mut self,
         program: &Program,
@@ -767,7 +758,7 @@ impl Vm {
         let state = std::mem::replace(thread, Thread::Running);
         let depth = self.frames.len();
         match state {
-            Thread::New(f) => self.invoke(program, f, args, Results::Many)?,
+            Thread::New(f) => self.invoke_args(program, f, &mut args, Results::Many)?,
             Thread::Paused(mut frames, mode) => {
                 if depth + frames.len() > 256 {
                     return Err("guest call stack overflow".into());

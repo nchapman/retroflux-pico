@@ -227,6 +227,48 @@ fn functional_index_resolves_methods_and_preserves_receiver() {
 }
 
 #[test]
+fn chained_index_keeps_both_receivers_across_a_suspended_method_lookup() {
+    let mut host = load(
+        br#"
+        local proxy={ink=2}
+        setmetatable(proxy,{__index=function(obj,k)
+            flip()
+            if obj==proxy and k=='paint' then
+                return function(self) cls(self.ink) end
+            end
+        end})
+        local t=setmetatable({ink=8},{__index=proxy})
+        t:paint()
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    let saved = host.capture_state().unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+    host.restore_state(&saved).unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809_u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn cyclic_index_chain_stops_at_the_guest_walk_limit() {
+    let mut host = load(b"local t={} setmetatable(t,{__index=t}) cls(t.ink)");
+    host.run_frames(1).unwrap();
+    assert!(
+        host.run_frames(1)
+            .unwrap_err()
+            .to_string()
+            .contains("cyclic __index")
+    );
+}
+
+#[test]
 fn vector_arithmetic_dispatches_left_and_right_metamethods() {
     let mut host=load(b"local mt={} function mt.__mul(a,b) return {x=a*b.x} end function mt.__add(a,b) return {x=a.x+b.x} end local v=setmetatable({x=2},mt) cls((v+3*v).x)");
     host.run_frames(2).unwrap();

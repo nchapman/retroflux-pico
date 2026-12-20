@@ -33,9 +33,11 @@ fn array_index(k: &Value) -> Option<usize> {
         _ => None,
     }
 }
+const LINEAR_FIELDS: usize = 32;
+
 impl Table {
     fn position(&self, key: &Value) -> Option<usize> {
-        if self.fields.len() < 24 {
+        if self.fields.len() < LINEAR_FIELDS {
             if let Value::Bytes(s) = key {
                 return self
                     .fields
@@ -302,11 +304,18 @@ impl Vm {
     }
     pub(super) fn meta(&self, id: Id, key: &str) -> Answer<Value> {
         if let Some(m) = self.data(id)?.meta {
-            return Ok(self
-                .data(m)?
-                .get(&Value::name(key))
-                .cloned()
-                .unwrap_or_default());
+            let table = self.data(m)?;
+            if table.fields.len() < LINEAR_FIELDS {
+                return Ok(table
+                    .fields
+                    .iter()
+                    .find_map(|(k, v)| match k {
+                        Value::Bytes(s) if s.data == key.as_bytes() => Some(v.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default());
+            }
+            return Ok(table.get(&Value::name(key)).cloned().unwrap_or_default());
         }
         Ok(Value::Nil)
     }
@@ -383,27 +392,55 @@ impl Vm {
         } else {
             super::Results::One
         };
-        let mut object = t.clone();
-        for _ in 0..64 {
-            let Value::Table(id) = object else { break };
+        if let Value::Table(id) = t {
             if let Some(v) = self.data(id)?.get(&k) {
                 let v = v.clone();
                 self.frame()?.accept_index(method, v);
                 return Ok(());
             }
-            match self.meta(id, "__index")? {
-                Value::Function(f) => return self.invoke(program, f, vec![object, k], results),
-                next @ Value::Table(_) => object = next,
-                _ => break,
-            }
+            return self.index_miss(program, id, k, results, fallback);
         }
-        let v = if !fallback {
-            self.get(&t, &k)?
-        } else {
-            self.lookup(&t, &k)?
-        };
+        let v = self.get(&t, &k)?;
         self.frame()?.accept_index(method, v);
         Ok(())
+    }
+    // The first raw lookup already missed. Follow each __index edge once,
+    // preserving the receiver of a method call across a yielding metamethod.
+    fn index_miss(
+        &mut self,
+        program: &super::Program,
+        origin: Id,
+        k: Value,
+        results: super::Results,
+        fallback: bool,
+    ) -> Answer<()> {
+        let mut id = origin;
+        let method = matches!(results, super::Results::Method);
+        for depth in 0..64 {
+            if depth != 0
+                && let Some(v) = self.data(id)?.get(&k)
+            {
+                let v = v.clone();
+                self.frame()?.accept_index(method, v);
+                return Ok(());
+            }
+            match self.meta(id, "__index")? {
+                Value::Function(f) => {
+                    return self.invoke_args(program, f, &mut [Value::Table(id), k], results);
+                }
+                Value::Table(next) => id = next,
+                _ => {
+                    let v = if fallback && origin != 0 && matches!(k, Value::Bytes(_)) {
+                        self.get(&Value::Table(0), &k)?
+                    } else {
+                        Value::Nil
+                    };
+                    self.frame()?.accept_index(method, v);
+                    return Ok(());
+                }
+            }
+        }
+        Err("cyclic __index".into())
     }
     pub(super) fn operator(&self, op: &str, a: &Value, b: &Value) -> Answer<Option<Id>> {
         let name = match op {
@@ -488,7 +525,13 @@ impl Vm {
             let value = if let Some(i) = table.global_slot(field) {
                 table.fields[i].1.clone()
             } else if table.meta.is_some() {
-                return self.index(program, t, field.key.clone(), false, fallback);
+                return self.index_miss(
+                    program,
+                    id,
+                    field.key.clone(),
+                    super::Results::One,
+                    fallback,
+                );
             } else if fallback && id != 0 {
                 self.load_global(field)?
             } else {
