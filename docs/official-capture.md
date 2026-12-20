@@ -1,4 +1,4 @@
-# Visual diagnostics with official PICO-8
+# Video and audio diagnostics with official PICO-8
 
 Use this to answer a narrow question: **what does the same cartridge draw
 under PICO-8 with these recorded controls?** It's an instrumented replay,
@@ -67,6 +67,38 @@ Signal Run samples matched 0.2.7 at RGB565; with the FAKE-08 comparison font,
 This compares video only. `cargo test --test signal_run` exercises reset,
 input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
 tests the comparator. Neither replaces frozen gameplay acceptance.
+
+## Compare the audio mixer (0.2.7)
+
+With the same Python environment and trusted installation described below:
+
+```sh
+python -B tools/test_audio_probe.py
+python -B tools/audio_probe.py
+python -B tools/audio_probe.py --reference .retroflux/captures/audio-XXXXXXXX
+```
+
+The first live run opens a small desktop player window for up to 12 seconds.
+The headless player produced empty WAVs, so this tool uses `-run` with SDL's
+`dummy` audio driver and volume 256. The original [probe](../examples/audio-probe.p8)
+records the mix internally via `audio_rec` and `audio_end`. The tool closes
+its player and keeps the WAV and digests in a new private directory. Replaying
+that directory runs only the SDK example. Exit codes: 0 exact, 1 sample
+differences, 2 capture or comparison error.
+
+The probe plays one SFX on channel 1, key 33, speed 8, volume 7, without
+filters. Each instrument gets three notes and a rest. The comparator reports
+leading silence, then aligns **once** on the first nonzero sample and compares
+46,848 signed mono samples at 22,050 Hz. It does not align individual notes,
+normalize amplitudes or remove internal silences. Silence, truncated data and
+sound beyond the comparison window are errors.
+
+Two official runs agreed on all 46,848 samples after alignment. The experimental
+`pico8-027` profile matched every sample for triangle, tilted triangle, saw,
+square, pulse and organ. Noise and phaser still differ from their first samples.
+This test does not establish game audio parity, startup latency, other pitches,
+music sequencing, filters or multi-channel mixing. Default FAKE-08 acceptance
+uses its own mixer behavior and still compares unaligned output.
 
 ## Standard gameplay diagnostic (0.2.7)
 

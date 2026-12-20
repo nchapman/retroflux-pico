@@ -28,12 +28,95 @@ fn checkpoints(ram: &[u8]) -> [i16; 8] {
     [1, 24, 25, 100, 170, 366, 455, 734].map(|i| block[i][0])
 }
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_plain_notes_match_attack_pitch_and_release() {
+    // Fresh channel, key 33, speed 8, three notes then a rest. Samples
+    // relative to the first nonzero sample of a 0.2.7 audio_rec WAV.
+    for (instrument, expected) in [
+        (
+            0,
+            [
+                -231, -423, 6264, 6065, 1701, 2987, -15206, 5916, 10276, 8847, -97, 0,
+            ],
+        ),
+        (
+            1,
+            [
+                -240, -457, 878, 1212, -5938, -5203, -15600, 8135, 5646, 6281, 235, 0,
+            ],
+        ),
+        (
+            5,
+            [
+                -141, -228, -4151, -3936, 8484, 6768, -9524, -1675, -5551, -4338, -31, 0,
+            ],
+        ),
+        (
+            2,
+            [
+                -161, -309, -11, 161, -4809, -4379, -10444, 3402, 1950, 2340, 116, 0,
+            ],
+        ),
+        (
+            3,
+            [
+                -125, -251, -3149, 3275, -8062, -8062, -8062, 8062, 8062, 7936, 125, 0,
+            ],
+        ),
+        (
+            4,
+            [
+                -125, -251, -3149, -3275, -8062, -8062, -8062, -8062, -8062, -7936, 125, 0,
+            ],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SOUND + 67] = 0;
+        for i in 0..3 {
+            ram[SOUND + 2 * i] = 33 | (instrument << 6);
+            ram[SOUND + 2 * i + 1] = 14 | (instrument >> 2);
+        }
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let pcm: Vec<_> = (0..7).flat_map(|_| audio.render(&ram)).collect();
+        let actual = [0, 1, 24, 25, 63, 64, 100, 734, 4391, 4392, 4454, 4455].map(|i| pcm[i][0]);
+        assert_eq!(actual, expected, "instrument {instrument}");
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_square_restarts_after_a_rest_at_lower_pitch_or_volume() {
+    // Alternate a triangle and square with a one-note rest between them.
+    for (key, volume, expected) in [
+        (21, 7, [-125, -3149, -3275, -6298, 6424, 8062, -8062, -8062]),
+        (33, 4, [-71, -1799, 1871, 3599, -3671, -4607, -4607, 4607]),
+    ] {
+        let mut ram = square();
+        ram[SOUND + 67] = 0;
+        for i in [0, 1, 2, 4, 5, 6] {
+            ram[SOUND + 2 * i] = key | if i < 4 { 0 } else { 3 << 6 };
+            ram[SOUND + 2 * i + 1] = volume << 1;
+        }
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let pcm: Vec<_> = (0..9).flat_map(|_| audio.render(&ram)).collect();
+        let actual = [0, 24, 25, 49, 50, 63, 100, 734].map(|i| pcm[5856 + i][0]);
+        assert_eq!(actual, expected, "key {key}, volume {volume}");
+    }
+}
+
 #[test]
 fn square_wave_attack_detune_and_filter_history() {
     let mut ram = square();
     assert_eq!(
         checkpoints(&ram),
-        [24, 579, -603, 2414, 4095, 4095, 4095, -4095]
+        if cfg!(feature = "pico8-027") {
+            [-251, -3149, 3275, -8062, -8062, -8062, -8062, 8062]
+        } else {
+            [24, 579, -603, 2414, 4095, 4095, 4095, -4095]
+        }
     );
     ram[SOUND + 64] = 144 + 24 + 16 + 4;
     ram[0x5f43] = 16;

@@ -40,9 +40,12 @@ pub(super) struct Voice {
 impl Voice {
     #[inline]
     pub fn silent(&self) -> Self {
+        // After a rest, restart the primary oscillator and its noise
+        // clock together. A fading tail keeps its own copy of both.
+        let restart = cfg!(feature = "pico8-027") && self.frequency == 0.0;
         Self {
-            phase: self.phase,
-            noise_phase: self.noise_phase,
+            phase: if restart { 0.0 } else { self.phase },
+            noise_phase: if restart { 0.0 } else { self.noise_phase },
             noise_value: self.noise_value,
             ..Self::default()
         }
@@ -50,10 +53,43 @@ impl Voice {
 
     #[inline]
     pub fn advance(&mut self, dt: f64) {
-        self.phase += (f64::from(self.frequency) * dt) as f32;
+        let step = f64::from(self.frequency) * dt;
+        if self.plain() {
+            self.noise_phase = 0.0;
+            // A 440 Hz square advances 1307/65536 turns, not 1308.
+            self.phase = (self.phase + (step * 65536.0).trunc() as f32 / 65536.0).fract();
+        } else {
+            self.phase += step as f32;
+        }
     }
 
     #[inline]
+    pub fn plain(&self) -> bool {
+        cfg!(feature = "pico8-027") && self.filters == 0 && !self.custom && self.instrument <= 5
+    }
+
+    // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
+    // truncation at the oscillator, gain and volume stages separately.
+    fn plain_sample(&self, gain: f32) -> f32 {
+        let p = (self.phase * 65536.0) as i32;
+        let sample = match self.instrument {
+            0 => (16384 - (p - 32768).abs()) * 3 / 4,
+            // Tilted triangle peaks seven eighths of the way through.
+            1 => p.min((65535 - p) * 7) * 24572 / 57344 - 12286,
+            2 => (p - 32768) / 4,
+            3 | 4 => {
+                let edge = if self.instrument == 3 { 32768 } else { 45056 };
+                if p < edge { -6143 } else { 6143 }
+            }
+            5 if p < 32768 => 8192 - (p - 16384).abs(),
+            5 => (16384 - (p - 49152).abs()) * 2 / 3 - 8192,
+            _ => unreachable!(),
+        };
+        let level = self.volume * 7.0;
+        let pcm = ((sample * 3 / 2) as f32 * level / 8.0).trunc() / 32768.0;
+        if self.music { pcm * gain } else { pcm }
+    }
+
     pub fn changed(&self, old: &Self) -> bool {
         self.instrument != old.instrument
             || (self.volume - old.volume).abs() > 0.1
@@ -61,6 +97,9 @@ impl Voice {
     }
 
     pub fn output(&mut self, noise: &mut Noise, gain: f32) -> f32 {
+        if self.plain() {
+            return self.plain_sample(gain);
+        }
         let mut signal = self.wave(noise);
         let detune = self.filters / 8 % 3;
         if detune != 0 && self.instrument != 6 {

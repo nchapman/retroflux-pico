@@ -43,7 +43,12 @@ impl Controls {
 
     #[inline]
     fn pcm(&self, signal: f32) -> i32 {
-        let x = (signal.clamp(-0.99, 0.99) * 32767.99) as i32;
+        let scale = if cfg!(feature = "pico8-027") {
+            32768.0
+        } else {
+            32767.99
+        };
+        let x = (signal.clamp(-0.99, 0.99) * scale) as i32;
         let quantized = match self.distort {
             0 => return x,
             0x10 if x < 0 => x - 4096,
@@ -102,6 +107,15 @@ impl Cursor {
         let pos = self.position;
         self.position += step;
         self.elapsed += step;
+        // Integer sample counts per note can land just below a boundary
+        // after repeated additions (e.g. 3 notes at speed 8 = 4392 samples).
+        if cfg!(feature = "pico8-027") {
+            for n in [&mut self.position, &mut self.elapsed] {
+                if (*n - n.round()).abs() < 1e-9 {
+                    *n = n.round();
+                }
+            }
+        }
         if !play.release {
             self.position = sound.wrap(self.position);
         }
@@ -307,12 +321,18 @@ impl Channel {
         self.voice = next;
         let mut sends = self.voice.sends();
         if self.fade > 0.0 {
+            let plain = self.voice.plain() && self.tail.plain();
+            if plain {
+                self.fade -= 1.0 / 64.0;
+            }
             self.tail.advance(control.dt);
             signal = blend(signal, self.tail.output(noise, music.gain), self.fade);
             for (send, old) in sends.iter_mut().zip(self.tail.sends()) {
                 *send = blend(*send, old, self.fade);
             }
-            self.fade -= (130.0 * control.dt) as f32;
+            if !plain {
+                self.fade -= (130.0 * control.dt) as f32;
+            }
         }
         for (send, forced) in sends.iter_mut().zip(control.forced) {
             if forced {

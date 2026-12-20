@@ -27,6 +27,7 @@ mise.local.toml
 *.rft
 *.p8
 !/examples/signal-run.p8
+!/examples/audio-probe.p8
 *.png
 *.p8.rom
 *.p8l
