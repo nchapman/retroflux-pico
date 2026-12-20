@@ -271,6 +271,69 @@ fn all_empty_and_sparse_arrays_match_guest_iterator() {
 }
 
 #[test]
+fn empty_all_preserves_scope_and_rebound_iterators() {
+    check_all(
+        br#"
+        local n=12
+        local alias=all
+        do
+            local n=99
+            for v in alias({x=1}) do printh(v) end
+        end
+        printh(n)
+        all=function(t) return next,{answer=42},nil end
+        for v in all({}) do printh(v) end
+    "#,
+        &[Value::int(12), Value::name("answer")],
+    );
+}
+
+#[test]
+fn delegated_index_matches_guest_reads_methods_and_nested_misses() {
+    let mut program = Program::compile(
+        br#"
+        local methods={abcdefghijklmnop=42,read=function(self) return self.x end}
+        local t=setmetatable({x=7,implementation_table=methods},
+            {__index=function(obj,k) return obj.implementation_table[k] end})
+        printh(t.abcdefghijklmnop,t:read(),t.missing)
+        setmetatable(methods,{__index=function() return 11 end})
+        printh(t.missing)
+    "#,
+    )
+    .unwrap();
+    let actual = run(&program);
+    let getter = program
+        .0
+        .iter_mut()
+        .find(|f| {
+            matches!(
+                f.ops.as_slice(),
+                [
+                    Op::Mark,
+                    Op::LocalField(1),
+                    Op::ReadField(..),
+                    _,
+                    Op::LoadLocal(0),
+                    Op::Index(None),
+                    Op::Return,
+                    ..
+                ]
+            )
+        })
+        .unwrap();
+    getter.ops[1] = Op::LoadLocal(1);
+    let ordinary = run(&program);
+    assert_eq!(
+        ordinary.0,
+        [
+            vec![Value::int(42), Value::int(7), Value::Nil],
+            vec![Value::int(11)]
+        ]
+    );
+    assert_eq!(actual, ordinary);
+}
+
+#[test]
 fn all_revisits_shifted_slot_after_delete() {
     check_all(
         b"local t={1,2,3,4} for v in all(t) do printh(v) del(t,v) end",

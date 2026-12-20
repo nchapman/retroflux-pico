@@ -103,6 +103,9 @@ impl Table {
     }
 
     #[inline]
+    pub(super) fn empty_sequence(&self) -> bool {
+        self.array.is_empty() && self.meta.is_none()
+    }
     pub(super) fn numeric_item(&self, bits: i32) -> Option<&Value> {
         self.array_item(bits).or_else(|| self.numeric_miss(bits))
     }
@@ -417,6 +420,56 @@ impl Vm {
         self.frame()?.accept_index(method, v);
         Ok(())
     }
+    // Inline only a two-argument __index returning receiver.field[key].
+    // Either lookup may still require guest code; in that case start the
+    // ordinary call with both original arguments and no fuel spent here.
+    fn delegated_index(
+        &mut self,
+        program: &super::Program,
+        f: Id,
+        id: Id,
+        key: &Value,
+    ) -> Answer<Option<Value>> {
+        use super::Op;
+        let Some(Object::Closure(code, _)) = self.objects.get(f) else {
+            return Ok(None);
+        };
+        let Some(function) = program.0.get(*code) else {
+            return Ok(None);
+        };
+        let [
+            Op::Mark,
+            Op::LocalField(1),
+            Op::ReadField(field, _),
+            _,
+            Op::LoadLocal(0),
+            Op::Index(None),
+            Op::Return,
+            ..,
+        ] = function.ops.as_slice()
+        else {
+            return Ok(None);
+        };
+        if function.params.len() != 2 || self.frames.len() >= 256 || !self.free.room_for(2) {
+            return Ok(None);
+        }
+        let source = self.data(id)?;
+        let Some(Value::Table(target)) = source.global_slot(field).map(|i| &source.fields[i].1)
+        else {
+            return Ok(None);
+        };
+        let table = self.data(*target)?;
+        let value = match table.get(key) {
+            Some(v) => v.clone(),
+            None if table.meta.is_none() => Value::Nil,
+            None => return Ok(None),
+        };
+        // Two parameter bindings, seven instructions and both string loads.
+        self.spend(2 * 4 + 7 + field.key.bytes_len() / 16 + key.bytes_len() / 16)?;
+        self.free.reserve();
+        self.free.reserve();
+        Ok(Some(value))
+    }
     // The first raw lookup already missed. Follow each __index edge once,
     // preserving the receiver of a method call across a yielding metamethod.
     fn index_miss(
@@ -439,6 +492,10 @@ impl Vm {
             }
             match self.meta(id, "__index")? {
                 Value::Function(f) => {
+                    if let Some(v) = self.delegated_index(program, f, id, &k)? {
+                        self.frame()?.accept_index(method, v);
+                        return Ok(());
+                    }
                     return self.invoke_args(program, f, &mut [Value::Table(id), k], results);
                 }
                 Value::Table(next) => id = next,

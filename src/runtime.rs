@@ -637,6 +637,67 @@ impl Vm {
         };
         Some(Value::Num(n))
     }
+    // Only the built-in all factory immediately consumed by a generic for.
+    // Neither its closure nor its private locals can escape this empty loop.
+    fn empty_all(&mut self, program: &Program, id: Id, table: Id, start: usize) -> Answer<bool> {
+        if !matches!(self.objects.get(id), Some(Object::Closure(1, _)))
+            || !self.data(table)?.empty_sequence()
+            || !self.free.room_for(7)
+            || self.frames.len() >= 255
+        {
+            return Ok(false);
+        }
+        let f = self.frames.last().ok_or("missing caller")?;
+        if f.marks.last() != Some(&(start - 1))
+            || f.scopes.len() >= 256
+            || f.marks.len() > 254
+            || start > 65534
+        {
+            return Ok(false);
+        }
+        let ops = &program.0[f.function].ops;
+        let [
+            Op::Bind(bindings),
+            Op::Enter,
+            Op::IterCall,
+            _,
+            _,
+            _,
+            _,
+            Op::Call(Results::Many),
+            Op::IterNext(names, end),
+            ..,
+        ] = &ops[f.pc..]
+        else {
+            return Ok(false);
+        };
+        if bindings.len() != 3
+            || names.len() != 1
+            || !matches!(ops.get(*end..), Some([Op::Leave, Op::Leave, ..]))
+        {
+            return Ok(false);
+        }
+        let Some(Op::Closure(code)) = program.0[1].ops.get(5) else {
+            return Ok(false);
+        };
+        if !program.0[*code].all_iterator {
+            return Ok(false);
+        }
+        // Seven factory instructions; four factory and three loop handles;
+        // Bind/Enter/IterCall; advance_all on an empty array; iterator call
+        // and IterNext; then both scope exits.
+        self.spend(7 + 7 * 4 + 3 + 32 + 8 + 2)?;
+        for _ in 0..7 {
+            self.free.reserve();
+        }
+        let f = self.frame()?;
+        f.marks.pop();
+        f.pc = *end + 2;
+        // The skipped Enter never opened the body scope. Only the outer
+        // scope entered before evaluating the iterator needs to be popped.
+        f.leave()?;
+        Ok(true)
+    }
     fn call(
         &mut self,
         program: &Program,
@@ -656,7 +717,13 @@ impl Vm {
         self.spend(stack.len() - start)?;
         match f {
             Value::Function(id) => {
-                self.invoke_args(program, id, &mut stack[start..], results)?;
+                let skipped = match (results, &stack[start..]) {
+                    (Results::Many, [Value::Table(t)]) => self.empty_all(program, id, *t, start)?,
+                    _ => false,
+                };
+                if !skipped {
+                    self.invoke_args(program, id, &mut stack[start..], results)?;
+                }
             }
             Value::Native(name) if matches!(name.as_str(), "flip" | "yield" | "coresume") => {
                 let args = stack.split_off(start);

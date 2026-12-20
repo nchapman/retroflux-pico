@@ -71,6 +71,11 @@ impl Handles {
         self.cursor = 0;
         self.skip_live();
     }
+    // Even if every remaining slot below end is occupied, these reservations
+    // cannot trigger collection in the middle of a fused guest call.
+    pub fn room_for(&self, count: usize) -> bool {
+        self.end.max(self.cursor) + count < 100_000
+    }
     pub fn full(&self) -> bool {
         self.cursor >= 100_000 && self.cursor >= self.end
     }

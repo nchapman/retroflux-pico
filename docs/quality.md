@@ -109,3 +109,33 @@ comparisons, keep captures private, and treat work counts as leads, not time.
   `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Use `bench:suite` on frozen,
   verified routes for gameplay timing. Never commit workload JSON.
+
+## Profile-guided release build
+
+For a workload-tuned export, install the pinned Rust toolchain's `llvm-tools-preview`
+component. Configure the trusted paths and `PICO_FONT` as for ordinary replay.
+Use a fresh private directory under `target` for each build. The first pass
+collects compiler counters from the entire standard suite, not timings. The
+second build uses those counters; keep `RUSTFLAGS` exported for subsequent
+release builds, including adapter tests and `bench:suite`.
+
+```sh
+set -eu
+unset RETROFLUX_LAB
+mise run lab -- suite list
+mkdir -p target
+profile=$(mktemp -d "$PWD/target/pgo.XXXXXXXX")
+host=$(rustc -vV | awk '/^host:/ { print $2 }')
+profdata="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata"
+RUSTFLAGS="-Cprofile-generate=$profile -Cllvm-args=-vp-counters-per-site=16" \
+  mise run bench:suite -- --suite standard --trials 1 --json >/dev/null
+"$profdata" merge -o "$profile.profdata" "$profile"
+export RUSTFLAGS="-Cprofile-use=$profile.profdata"
+mise run build:export
+mise run bench:suite -- --suite standard --paired --verify-first \
+  --trials 6 --per-frame --json > "$profile/bench.json"
+```
+
+Report these as **in-suite PGO** results, not as default release performance
+or a prediction for unseen cartridges. The reference is unchanged. Keep the
+profiles and results local. Unset `RUSTFLAGS` and rebuild for a normal export.
