@@ -19,16 +19,6 @@ fn span(start: i32, end: i32, lo: i32, hi: i32) -> std::ops::Range<i32> {
     }
 }
 
-impl Args<'_> {
-    fn shape_coord(&self, index: usize) -> i32 {
-        if crate::machine::PICO8 {
-            self.int(index)
-        } else {
-            self.trunc(index)
-        }
-    }
-}
-
 impl Ram {
     // World-space bounds for the signed coordinates accepted by Bus::pixel.
     fn viewport(&self) -> [i32; 4] {
@@ -87,13 +77,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
 
     fn choose_pen(&mut self, a: &Args<'_>, index: usize) -> u8 {
         if a.0.len() > index {
-            self.write(PEN, a.trunc(index) as u8);
+            self.write(PEN, a.convert(index) as u8);
         }
         self.ram.0[PEN]
     }
 
     pub(super) fn line(&mut self, a: &Args<'_>) {
-        let coord = |i| a.shape_coord(i);
+        let coord = |i| a.convert(i);
         let (x0, y0, x1, y1, pen) = match a.0.len() {
             0 | 1 => {
                 self.choose_pen(a, 0);
@@ -167,10 +157,10 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let pen = self.choose_pen(a, 4);
         let [l, t, r, b] = self.ram.viewport();
-        let x0 = a.shape_coord(0).min(a.shape_coord(2));
-        let x1 = a.shape_coord(0).max(a.shape_coord(2));
-        let y0 = a.shape_coord(1).min(a.shape_coord(3));
-        let y1 = a.shape_coord(1).max(a.shape_coord(3));
+        let x0 = a.convert(0).min(a.convert(2));
+        let x1 = a.convert(0).max(a.convert(2));
+        let y0 = a.convert(1).min(a.convert(3));
+        let y1 = a.convert(1).max(a.convert(3));
         let columns = span(x0, x1, l, r);
         if filled {
             for y in y0.max(t)..b.min(y1 + 1) {
@@ -194,9 +184,9 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let pen = self.choose_pen(a, 3);
         let (cx, cy, radius) = (
-            a.shape_coord(0),
-            a.shape_coord(1),
-            if a.0.len() > 2 { a.shape_coord(2) } else { 4 },
+            a.convert(0),
+            a.convert(1),
+            if a.0.len() > 2 { a.convert(2) } else { 4 },
         );
         let [l, t, r, b] = self.ram.viewport();
         if l > r || t >= b {

@@ -22,13 +22,17 @@ fn one(n: u8) -> Vec<i32> {
 struct Args<'a>(&'a [i32]);
 
 impl Args<'_> {
-    // Implicit fix32 conversions pass through double and truncate.
-    // Explicit integer casts (e.g. pget) take the signed high word.
-    fn trunc(&self, index: usize) -> i32 {
-        self.trunc_or(index, 0)
+    // FAKE-08's implicit fix32 conversions truncate via double. PICO-8
+    // takes the signed high word, as do FAKE-08's explicit integer casts.
+    fn convert(&self, index: usize) -> i32 {
+        self.convert_or(index, 0)
     }
-    fn trunc_or(&self, index: usize, default: i32) -> i32 {
-        self.0.get(index).map_or(default, |v| v / 65536)
+    fn convert_or(&self, index: usize, default: i32) -> i32 {
+        if crate::machine::PICO8 {
+            self.or(index, default)
+        } else {
+            self.0.get(index).map_or(default, |v| v / 65536)
+        }
     }
 
     fn int(&self, index: usize) -> i32 {
@@ -78,12 +82,12 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 self.write(PEN, a.or(0, 6) as u8);
                 return Some(one(pen));
             }
-            // pset receives implicitly converted integers, unlike pget's
+            // In FAKE-08 pset receives implicitly converted integers, unlike pget's
             // explicit fix32 casts, which use the signed high word.
             "pset" => self.pixel(
-                a.trunc(0) as i16,
-                a.trunc(1) as i16,
-                a.trunc_or(2, pen.into()) as u8,
+                a.convert(0) as i16,
+                a.convert(1) as i16,
+                a.convert_or(2, pen.into()) as u8,
             ),
             "pget" => {
                 let [cx, cy] = self.ram.camera_xy();
@@ -108,8 +112,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             }
             "clip" => {
                 let new = if args.len() >= 4 {
-                    let (x, y) = (a.trunc(0), a.trunc(1));
-                    [x, y, x + a.trunc(2), y + a.trunc(3)]
+                    let (x, y) = (a.convert(0), a.convert(1));
+                    [x, y, x + a.convert(2), y + a.convert(3)]
                 } else {
                     [0, 0, 128, 128]
                 };

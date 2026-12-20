@@ -238,12 +238,17 @@ fn closure_mutation_survives_yield_and_restore() {
 }
 
 #[test]
-fn negative_subpixel_writes_truncate_but_explicit_pget_casts_floor() {
+fn negative_subpixel_writes_truncate_only_on_fake08_and_pget_always_floors() {
     let mut host = load(b"pset(-0.72,62,7) if pget(-0.72,62)==0 then pset(1,62,8) end");
     host.run_frames(2).unwrap();
     let offset = 62 * 128 * 2;
     let data = &host.video.last_frame().unwrap().data;
-    assert_eq!(&data[offset..offset + 2], &0xff9d_u16.to_ne_bytes());
+    let first = if cfg!(feature = "pico8-027") {
+        0
+    } else {
+        0xff9d_u16
+    };
+    assert_eq!(&data[offset..offset + 2], &first.to_ne_bytes());
     assert_eq!(&data[offset + 2..offset + 4], &0xf809_u16.to_ne_bytes());
 }
 

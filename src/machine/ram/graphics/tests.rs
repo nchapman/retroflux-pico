@@ -1,4 +1,5 @@
 use super::{Ram, fixed};
+use crate::machine::PICO8;
 
 fn call(ram: &mut Ram, name: &str, args: &[i32]) -> Vec<i32> {
     let raw: Vec<_> = args.iter().copied().map(fixed).collect();
@@ -13,6 +14,57 @@ fn call(ram: &mut Ram, name: &str, args: &[i32]) -> Vec<i32> {
 #[cfg(feature = "pico8-027")]
 mod official {
     use super::*;
+
+    #[test]
+    fn fractional_positions_and_colors_use_signed_high_words() {
+        let mut r = Ram::new(&[]);
+        let mut bus = r.bus(|_, _, _| {});
+        bus.graphics("pset", &[-32768, 0, fixed(7)]).unwrap();
+        bus.graphics("pset", &[fixed(1), 0, -32768]).unwrap();
+        bus.graphics("line", &[fixed(2), 0, fixed(3), 0, -32768])
+            .unwrap();
+        bus.graphics("sset", &[fixed(8), 0, -32768]).unwrap();
+        bus.graphics("mset", &[0, 0, -32768]).unwrap();
+        assert_eq!(call(&mut r, "pget", &[0, 0]), [0]);
+        assert_eq!(call(&mut r, "pget", &[1, 0]), [15]);
+        assert_eq!(call(&mut r, "pget", &[2, 0]), [15]);
+        assert_eq!(call(&mut r, "sget", &[8, 0]), [15]);
+        assert_eq!(call(&mut r, "mget", &[0, 0]), [255]);
+    }
+
+    #[test]
+    fn flipped_sprites_clip_individual_pixels_at_both_edges() {
+        let mut r = Ram::new(&[]);
+        for i in 0..8 {
+            call(&mut r, "sset", &[i, 0, i + 1]);
+        }
+        call(&mut r, "spr", &[0, -1, 0, 1, 1, 1]);
+        call(&mut r, "spr", &[0, 127, 1, 1, 1, 1]);
+        assert_eq!(&r.0[0x6000..0x6004], &[0x67, 0x45, 0x23, 0x01]);
+        assert_eq!(call(&mut r, "pget", &[127, 1]), [8]);
+        assert_eq!(call(&mut r, "pget", &[0, 1]), [0]);
+    }
+
+    #[test]
+    fn optimized_reads_floor_negative_sheet_and_map_positions() {
+        let mut r = Ram::new(&[]);
+        call(&mut r, "sset", &[0, 0, 7]);
+        call(&mut r, "mset", &[0, 0, 9]);
+        assert_eq!(r.sample_graphics("sget", -32768, 0), 0);
+        assert_eq!(r.sample_graphics("mget", 0, -32768), 0);
+    }
+
+    #[test]
+    fn map_offset_floors_before_clipping() {
+        let mut r = Ram::new(&[]);
+        call(&mut r, "mset", &[0, 0, 1]);
+        call(&mut r, "sset", &[8, 0, 7]);
+        call(&mut r, "sset", &[9, 0, 6]);
+        r.bus(|_, _, _| {})
+            .graphics("map", &[0, 0, -32768, 0, fixed(1), fixed(1)])
+            .unwrap();
+        assert_eq!(call(&mut r, "pget", &[0, 0]), [6]);
+    }
 
     #[test]
     fn display_zero_is_black_including_remapped_inks() {
@@ -62,7 +114,7 @@ mod official {
 }
 
 #[test]
-fn clip_truncates_negative_subpixel_origins_before_adding_extents() {
+fn clip_converts_negative_subpixel_origins_before_adding_extents() {
     let mut ram = Ram::new(&[]);
     ram.bus(|_, _, _| {})
         .graphics(
@@ -70,7 +122,10 @@ fn clip_truncates_negative_subpixel_origins_before_adding_extents() {
             &[-fixed(2) - 1, -fixed(17) - 1, fixed(43), fixed(21)],
         )
         .unwrap();
-    assert_eq!(call(&mut ram, "clip", &[]), [0, 41, 0, 4]);
+    assert_eq!(
+        call(&mut ram, "clip", &[]),
+        if PICO8 { [0, 40, 0, 3] } else { [0, 41, 0, 4] }
+    );
 }
 
 #[test]
@@ -171,15 +226,20 @@ fn shared_and_extended_map_and_layer_flags() {
 }
 
 #[test]
-fn flipped_spr_reads_packed_pairs_after_left_clipping() {
+fn flipped_spr_respects_profile_alignment_after_left_clipping() {
     let mut r = Ram::new(&[]);
     r.0[16 * 64 + 40..16 * 64 + 45].copy_from_slice(&[0x43, 0x65, 0x21, 0x87, 0xa9]);
     call(&mut r, "cls", &[12]);
     call(&mut r, "camera", &[15, 0]);
     call(&mut r, "spr", &[42, 8, 112, 2, 2, 1]);
     call(&mut r, "spr", &[42, 9, 113, 2, 2, 1]);
-    // Seven clipped pixels: the last low nibble lands at x=9, leaving x=8 alone.
-    assert_eq!(&r.0[0x7c00..0x7c05], &[0x9a, 0x78, 0x12, 0x56, 0x3c]);
+    // Only FAKE-08 keeps the extra paired pixel after an odd clip.
+    let odd = if PICO8 {
+        [0x89, 0x27, 0x61, 0x45, 0xc3]
+    } else {
+        [0x9a, 0x78, 0x12, 0x56, 0x3c]
+    };
+    assert_eq!(&r.0[0x7c00..0x7c05], &odd);
     // Six clipped pixels: the last pair is complete.
     assert_eq!(&r.0[0x7c40..0x7c45], &[0x9a, 0x78, 0x12, 0x56, 0x34]);
 }
@@ -190,8 +250,8 @@ fn trailing_sprite_nibble_stays_inside_last_screen_page() {
     r.0[0x5f55] = 0xe0;
     r.0[3] = 0x21;
     call(&mut r, "spr", &[0, 127, 127, 1, 1, 1]);
-    assert_eq!(r.0[0xffc0], 1);
-    assert_eq!(r.0[0xffff], 0);
+    assert_eq!(r.0[0xffc0], u8::from(!PICO8));
+    assert_eq!(r.0[0xffff], if PICO8 { 0x20 } else { 0 });
 }
 
 #[test]
@@ -199,9 +259,9 @@ fn flipped_spr_trailing_write_uses_packed_screen_address() {
     let mut r = Ram::new(&[]);
     r.0[3] = 0x21;
     call(&mut r, "spr", &[0, 127, 1, 1, 1, 1]);
-    // The lone low nibble goes to (128, 1), aliasing (0, 1), not (0, 2).
-    assert_eq!(r.0[0x6040], 1);
-    assert_eq!(r.0[0x607f], 0);
+    // On FAKE-08 the lone low nibble goes to (128, 1), aliasing (0, 1), not (0, 2).
+    assert_eq!(r.0[0x6040], u8::from(!PICO8));
+    assert_eq!(r.0[0x607f], if PICO8 { 0x20 } else { 0 });
     assert_eq!(r.0[0x6080], 0);
 }
 
@@ -217,7 +277,10 @@ fn fractional_sprite_mirrored_stretch_and_masked_writes() {
     r.bus(|addr, _, after| writes.push((addr, after)))
         .graphics("spr", &[0, 0, 0, 0x4000, 0x2000, fixed(1)])
         .unwrap();
-    assert_eq!(writes, [(0x6000, 0xdc), (0x6000, 0xdf)]);
+    assert_eq!(
+        writes,
+        [(0x6000, if PICO8 { 0xcf } else { 0xdc }), (0x6000, 0xdf)]
+    );
     call(&mut r, "sspr", &[0, 0, 3, 1, 6, 1, -6, 1]);
     assert_eq!(&r.0[0x6040..0x6043], &[0xcc, 0xff, 0xdd]);
     assert_eq!(r.0[0x5f25], 6);
@@ -237,32 +300,38 @@ fn textured_line_advances_across_clip_and_wraps() {
 }
 
 #[test]
-fn sprite_positions_truncate_before_camera_and_clipping() {
+fn sprite_positions_convert_before_camera_and_clipping() {
     let mut r = Ram::new(&[]);
     r.0[0] = 0x21;
     call(&mut r, "camera", &[-2, 0]);
     r.bus(|_, _, _| {})
         .graphics("spr", &[0, -0x18000, -0x8000])
         .unwrap();
-    assert_eq!(r.0[0x6000], 0x10);
+    assert_eq!(r.0[0x6000], if PICO8 { 0 } else { 0x10 });
     call(&mut r, "camera", &[]);
     let mut stretch = [0, 0, 2, 1, 0, 1, 4, 1, 1].map(fixed);
     stretch[4] = -0x18000;
     r.bus(|_, _, _| {}).graphics("sspr", &stretch).unwrap();
-    assert_eq!(r.0[0x6040], 0x12);
+    assert_eq!(r.0[0x6040], if PICO8 { 0x11 } else { 0x12 });
 }
 
 #[test]
-fn map_and_sheet_coordinates_truncate_negative_fractions() {
+fn map_and_sheet_coordinates_convert_negative_fractions() {
     let mut r = Ram::new(&[]);
     let mut bus = r.bus(|_, _, _| {});
     bus.graphics("sset", &[fixed(8), -1, fixed(7)]).unwrap();
     bus.graphics("mset", &[-1, 0, fixed(1)]).unwrap();
-    assert_eq!(bus.graphics("sget", &[fixed(8), -1]), Some(vec![fixed(7)]));
-    assert_eq!(bus.graphics("mget", &[-1, 0]), Some(vec![fixed(1)]));
+    assert_eq!(
+        bus.graphics("sget", &[fixed(8), -1]),
+        Some(vec![if PICO8 { 0 } else { fixed(7) }])
+    );
+    assert_eq!(
+        bus.graphics("mget", &[-1, 0]),
+        Some(vec![if PICO8 { 0 } else { fixed(1) }])
+    );
     bus.graphics("map", &[-1, 0, -1, -1, fixed(1), fixed(1), -1])
         .unwrap();
-    assert_eq!(r.0[0x6000], 7);
+    assert_eq!(r.0[0x6000], if PICO8 { 0 } else { 7 });
 }
 
 #[test]

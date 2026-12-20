@@ -45,12 +45,13 @@ impl Ram {
     }
 
     pub(crate) fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32 {
+        let args = Args(&[a, b]);
         let n = match name {
             "mget" => self
-                .cell(a / 65536, b / 65536)
+                .cell(args.convert(0), args.convert(1))
                 .map_or(0, |addr| self.0[addr]),
             "sget" => self
-                .nibble(self.sheet(), (a / 65536) & 255, (b / 65536) & 255)
+                .nibble(self.sheet(), args.convert(0) & 255, args.convert(1) & 255)
                 .unwrap_or(0),
             "pget" => {
                 let [cx, cy] = self.camera_xy();
@@ -82,7 +83,7 @@ impl Ram {
 
 impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     pub(super) fn sprites(&mut self, name: &str, a: &Args<'_>) -> Vec<i32> {
-        let (x, y) = (a.trunc(0), a.trunc(1));
+        let (x, y) = (a.convert(0), a.convert(1));
         let argc = a.0.len();
         match name {
             "fget" | "fset" => {
@@ -118,7 +119,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                     let shift = (x & 1) * 4;
                     self.write(
                         addr,
-                        (self.ram.0[addr] & !(15 << shift)) | ((a.trunc(2) as u8 & 15) << shift),
+                        (self.ram.0[addr] & !(15 << shift)) | ((a.convert(2) as u8 & 15) << shift),
                     );
                 }
             }
@@ -128,7 +129,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                     return one(cell.map_or(0, |addr| self.ram.0[addr]));
                 }
                 if let Some(addr) = cell {
-                    self.write(addr, a.trunc(2) as u8);
+                    self.write(addr, a.convert(2) as u8);
                 }
             }
             "map" | "mapdraw" => self.draw_map(a),
@@ -137,24 +138,29 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 let (w, h) = (size(3), size(4));
                 if w > 0 && h > 0 {
                     let src = [x % 16 * 8, x / 16 * 8, w, h];
-                    if a.flag(5) {
-                        self.flipped_spr(src, [y, a.trunc(2)], a.flag(6));
+                    if a.flag(5) && !crate::machine::PICO8 {
+                        self.flipped_spr(src, [y, a.convert(2)], a.flag(6));
                     } else {
                         self.blit(
                             &self.ram.blit_state(),
                             src,
-                            [y, a.trunc(2), w, h],
-                            [false, a.flag(6)],
+                            [y, a.convert(2), w, h],
+                            [a.flag(5), a.flag(6)],
                         );
                     }
                 }
             }
             "sspr" if argc >= 6 => {
-                let (w, h) = (a.trunc(2), a.trunc(3));
+                let (w, h) = (a.convert(2), a.convert(3));
                 self.blit(
                     &self.ram.blit_state(),
                     [x, y, w, h],
-                    [a.trunc(4), a.trunc(5), a.trunc_or(6, w), a.trunc_or(7, h)],
+                    [
+                        a.convert(4),
+                        a.convert(5),
+                        a.convert_or(6, w),
+                        a.convert_or(7, h),
+                    ],
                     [a.flag(8), a.flag(9)],
                 );
             }
@@ -168,13 +174,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         let [cx, cy] = state.camera;
         let [l, t, r, b] = state.clip;
         let [w, h] = self.ram.map_size();
-        let (mx, my) = (a.trunc(0), a.trunc(1));
-        let (sx, sy) = (a.trunc(2), a.trunc(3));
-        let layer = a.trunc(6) as u8;
+        let (mx, my) = (a.convert(0), a.convert(1));
+        let (sx, sy) = (a.convert(2), a.convert(3));
+        let layer = a.convert(6) as u8;
         // Restrict to intersecting tiles before iterating even if the caller
         // asks for a 32767 x 32767 tile map.
-        let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.trunc_or(4, w));
-        let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.trunc_or(5, h));
+        let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.convert_or(4, w));
+        let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.convert_or(5, h));
         let cols = cols.start.max(-mx)..cols.end.min(w - mx);
         let rows = rows.start.max(-my)..rows.end.min(h - my);
         for j in rows {
