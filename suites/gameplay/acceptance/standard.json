@@ -1,0 +1,621 @@
+{
+  "version": 1,
+  "reference_options": [
+    "fake08_video_scale=1x",
+    "fake08_crop_h_left=0",
+    "fake08_crop_h_right=0",
+    "fake08_crop_v_top=0",
+    "fake08_crop_v_bottom=0"
+  ],
+  "cases": [
+    {
+      "id": "pico-frogger",
+      "content": "roms/Pico Frogger.p8.png",
+      "recording": "recordings/pico-frogger.rfr",
+      "goal": "Play Pico Frogger. Use O (B) or X (A) to leave the title screen. Hop up across traffic, wait for gaps and use left or right to line up safe landings. Try to reach the far bank. After a loss, resume playing.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "left",
+        "right",
+        "down"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 1020,
+          "label": "The frog has been hit in the bottom traffic lane. Green splatter appears between blue cars, SPLAT! is displayed and one heart remains."
+        }
+      ]
+    },
+    {
+      "id": "celeste-classic-2",
+      "content": "roms/Celeste Classic 2.p8.png",
+      "recording": "recordings/celeste-classic-2.rfr",
+      "goal": "Play Celeste Classic 2. B=O, A=X. On title screen release buttons with idle then press an action chord; holding the same action will not start. Run right up the first ridge then leap to the wall and use the hook.",
+      "choices": [
+        "idle",
+        "right+a",
+        "right+b",
+        "right"
+      ],
+      "decisions": 36,
+      "hold": 26,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 360,
+          "label": "After climbing the first snowy step, the player reaches the right edge of the raised ledge beside the gap."
+        }
+      ]
+    },
+    {
+      "id": "frog-king",
+      "content": "roms/Frog King.p8.png",
+      "recording": "recordings/frog-king.rfr",
+      "goal": "Play Frog King. B=O, A=X. Press the indicated button to start, releasing between presses. Hop the frog across platforms, try using its tongue and reach the next safe ledge. Retry after death.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "right+b",
+        "up",
+        "right+a"
+      ],
+      "decisions": 32,
+      "hold": 24,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 300,
+          "label": "The frog is airborne just above the left corner of the brick step, between the floating platform and the spike."
+        }
+      ]
+    },
+    {
+      "id": "dusk-child",
+      "content": "roms/Dusk Child.p8.png",
+      "recording": "recordings/dusk-child.rfr",
+      "goal": "Play Dusk Child. B=O, A=X. Press the indicated button to start, releasing between presses. Explore the ruins, jump past hazards and climb toward a new chamber. Interact with objects when prompted. Retry after death.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "right+b",
+        "left+b"
+      ],
+      "decisions": 32,
+      "hold": 24,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 360,
+          "label": "The child jumps high above the starting ledge to the left of the yellow sign as the message asks why they came down here."
+        }
+      ]
+    },
+    {
+      "id": "scuffed-meat-boy",
+      "content": "roms/Scuffed Meat Boy.p8.png",
+      "recording": "recordings/scuffed-meat-boy.rfr",
+      "goal": "Play Scuffed Meat Boy. B=O, A=X. Start with the action button in a movement chord. Choose previews that actively advance into new terrain. Switch actions to release and jump again. Sprint and wall jump toward the end of the room while dodging spinning blades. Retry after death.",
+      "choices": [
+        "right+b",
+        "left+b",
+        "right",
+        "left",
+        "right+a"
+      ],
+      "decisions": 32,
+      "hold": 20,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 180,
+          "label": "The red runner has crossed the lower passage and reached the right wall at the foot of the descending ramp, below the pink character."
+        }
+      ]
+    },
+    {
+      "id": "to-a-starling",
+      "content": "roms/To a Starling.p8.png",
+      "recording": "recordings/to-a-starling.rfr",
+      "goal": "Play To a Starling. B=O, A=X. With New Game highlighted, confirm after releasing action. Jump to the right with X, teleport across gaps with O.",
+      "choices": [
+        "right",
+        "right+a",
+        "right+b",
+        "left"
+      ],
+      "decisions": 40,
+      "hold": 24,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 240,
+          "label": "The bird has crossed the floor beneath the hanging chains to the base of the right wall, with a fading green ring above the teleport prompt."
+        }
+      ]
+    },
+    {
+      "id": "nanoman",
+      "content": "roms/Nanoman.p8.png",
+      "recording": "recordings/nanoman.rfr",
+      "goal": "Play Nanoman. B=O, A=X. Begin New Game. Fight your way through the stage, jumping obstacles and blasting enemies. Release and press again if stuck on title.",
+      "choices": [
+        "right",
+        "a",
+        "b",
+        "left",
+        "right+b",
+        "right+a"
+      ],
+      "decisions": 36,
+      "hold": 22,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 600,
+          "label": "After jumping off the glowing platform, the robot bursts into a ring of white particles over the spikes between the two platforms."
+        }
+      ]
+    },
+    {
+      "id": "islander",
+      "content": "roms/Islander.p8.png",
+      "recording": "recordings/islander.rfr",
+      "goal": "Play Islander. B=O, A=X. Choose Start Game, then move across the island with the pickaxe. Find a rock or tree to harvest. Release and press again if stuck on title.",
+      "choices": [
+        "right",
+        "a",
+        "b",
+        "left",
+        "right+b",
+        "up",
+        "down"
+      ],
+      "decisions": 36,
+      "hold": 22,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 300,
+          "label": "The player has crossed the grass to the eastern shoreline, with the pickaxe equipped and the targeting brackets over the channel between islands."
+        }
+      ]
+    },
+    {
+      "id": "birds-with-guns",
+      "content": "roms/Birds With Guns.p8.png",
+      "recording": "recordings/birds-with-guns.rfr",
+      "goal": "Play Birds With Guns. B=O, A=X. Confirm a fighter on the character select screen. Jump up the tower and shoot enemies. Release and press again if stuck on title.",
+      "choices": [
+        "right",
+        "a",
+        "b",
+        "left",
+        "right+b",
+        "down",
+        "up",
+        "right+a"
+      ],
+      "decisions": 36,
+      "hold": 22,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 300,
+          "label": "In wagon 1/7 the white bird is airborne on the lower right aiming left, with a red projectile above the crates beside the central partition."
+        }
+      ]
+    },
+    {
+      "id": "astro",
+      "content": "roms/Astro.p8.png",
+      "recording": "recordings/astro.rfr",
+      "goal": "Play Astro. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Steer through space, aim at nearby threats and fire while avoiding collisions. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "left+b",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 180,
+          "label": "The blue-and-white craft has moved right and descended into the narrow gap between the two bottom rock platforms in level 1."
+        }
+      ]
+    },
+    {
+      "id": "hyperspace",
+      "content": "roms/Hyperspace.p8.png",
+      "recording": "recordings/hyperspace.rfr",
+      "goal": "Play Hyperspace. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Navigate around incoming hazards, use thrust to change course and shoot targets. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "left",
+        "right",
+        "up+b",
+        "down"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 360,
+          "label": "The ship banks to the right with a stream of green shots angling up and right from its nose against the starfield."
+        }
+      ]
+    },
+    {
+      "id": "pico-fox",
+      "content": "roms/Pico Fox.p8.png",
+      "recording": "recordings/pico-fox.rfr",
+      "goal": "Play Pico Fox. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Fly into the level and follow targets across the screen. Fire on enemies while dodging obstacles. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "down",
+        "left",
+        "right",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 420,
+          "label": "The fighter banks to the right of the gray arch with a red-and-white enemy directly ahead above the green ground."
+        }
+      ]
+    },
+    {
+      "id": "solar-blaster",
+      "content": "roms/Solar Blaster.p8.png",
+      "recording": "recordings/solar-blaster.rfr",
+      "goal": "Play Solar Blaster. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Blast enemy waves, strafe away from shots and chase power-ups when safe. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left+b",
+        "right+b",
+        "up",
+        "down",
+        "left"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "A wave 3 enemy bursts into colored pixels with a green 50 popup; the score reaches 410 and blue shots descend on both sides of the ship."
+        }
+      ]
+    },
+    {
+      "id": "pat-shooter",
+      "content": "roms/PAT Shooter.p8.png",
+      "recording": "recordings/pat-shooter.rfr",
+      "goal": "Play PAT Shooter. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Move into firing position, hit approaching enemies and keep clear of their shots. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "down",
+        "left+a"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "A red burst and overlapping point values appear inside a circular shock wave above and left of the ship. The score reaches 650."
+        }
+      ]
+    },
+    {
+      "id": "omega-enforcer-x",
+      "content": "roms/Omega Enforcer X.p8.png",
+      "recording": "recordings/omega-enforcer-x.rfr",
+      "goal": "Play Omega Enforcer X. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Engage the first enemies, weave around incoming fire and maintain your attack. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "down",
+        "right+a"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 780,
+          "label": "A white circle surrounds the fighter near bottom center with two lightning bolts left. Blue shots travel straight up while enemies cluster at upper right."
+        }
+      ]
+    },
+    {
+      "id": "rambo-prison-break",
+      "content": "roms/Rambo - Prison Break.p8.png",
+      "recording": "recordings/rambo-prison-break.rfr",
+      "goal": "Play Rambo - Prison Break. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Advance through the prison, attacking guards and getting past barriers. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "right",
+        "left",
+        "up",
+        "right+b",
+        "right+a"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 420,
+          "label": "The red-headband prisoner has moved right along the partition to the chair beside the vertical wall, with a blue-uniformed guard in the room above."
+        }
+      ]
+    },
+    {
+      "id": "the-green-legion",
+      "content": "roms/The Green Legion.p8.png",
+      "recording": "recordings/the-green-legion.rfr",
+      "goal": "Play The Green Legion. B=O and A=X. Start real play using the on-screen prompt or try B and A separately. Break up the first wave by moving under targets and firing; avoid enemy bullets. Resume after death; avoid menus and demos.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "left+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 840,
+          "label": "EXP rises from 1 to 3 as the ship fires two yellow shots up the center of the rocky corridor in W-1."
+        }
+      ]
+    },
+    {
+      "id": "pico-tetris",
+      "content": "roms/Pico Tetris.p8.png",
+      "recording": "recordings/pico-tetris.rfr",
+      "goal": "Play Pico Tetris. B is O and A is X; use them to advance title screens, releasing between presses. Start a game, rotate falling pieces to fill gaps, slide into position and drop to stack several pieces and clear rows.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "down",
+        "up"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 360,
+          "label": "A yellow square, green zigzag and red zigzag are stacked in the well. A blue piece has spawned above them at level 1."
+        }
+      ]
+    },
+    {
+      "id": "just-one-boss",
+      "content": "roms/Just One Boss.p8.png",
+      "recording": "recordings/just-one-boss.rfr",
+      "goal": "Play Just One Boss. B is O and A is X; use them to advance title screens, releasing between presses. Enter the fight. Move onto glowing tiles to hurt the boss while dodging attacks across the grid. Retry on defeat.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "down",
+        "left",
+        "right",
+        "up+right"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 240,
+          "label": "The blue character has moved up from the middle of the grid to the top row and is airborne over the center tiles."
+        }
+      ]
+    },
+    {
+      "id": "pullfrog",
+      "content": "roms/Pullfrog.p8.png",
+      "recording": "recordings/pullfrog.rfr",
+      "goal": "Play Pullfrog. B is O and A is X; use them to advance title screens, releasing between presses. Start the puzzle. Hop between blocks and use your tongue to pull pieces into rows. Escape falling blocks and restart after getting crushed.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "down",
+        "up+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 900,
+          "label": "The green corner piece has come down on the frog at the bottom of the well. A red impact mark appears under the block with zero lines cleared."
+        }
+      ]
+    },
+    {
+      "id": "desert-drift",
+      "content": "roms/Desert Drift.p8.png",
+      "recording": "recordings/desert-drift.rfr",
+      "goal": "Play Desert Drift. B is O and A is X; use them to advance title screens, releasing between presses. Start driving. Find the throttle and keep speed while drifting around the desert track, correcting if you leave the road.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "left",
+        "right",
+        "up",
+        "up+left",
+        "up+right"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 480,
+          "label": "The red car has veered right off the striped road into the orange desert, trailing dust with a cactus directly ahead."
+        }
+      ]
+    },
+    {
+      "id": "brutal-pico-race",
+      "content": "roms/Brutal Pico Race.p8.png",
+      "recording": "recordings/brutal-pico-race.rfr",
+      "goal": "Play brutal-pico-race. O is B; X is A. The ship selection screen says START O. Start the race with O and hold gas while steering into bends. Stay on track and overtake the other ships.",
+      "choices": [
+        "idle",
+        "b",
+        "left",
+        "right",
+        "left+b",
+        "right+b",
+        "up"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 780,
+          "label": "On lap 1 the red ship races alongside a blue ship trailing yellow exhaust. A green rival is ahead and the HUD reads POS 3/4."
+        }
+      ]
+    },
+    {
+      "id": "pico-tennis",
+      "content": "roms/Pico Tennis.p8.png",
+      "recording": "recordings/pico-tennis.rfr",
+      "goal": "Play pico-tennis. O is B; X is A. The rotating court is a demo until the title vanishes. Choose PLAY with O, confirm settings with O, then serve and swing with O while moving to the ball.",
+      "choices": [
+        "idle",
+        "b",
+        "left",
+        "right",
+        "up",
+        "down",
+        "left+b",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "In the singles match at 0\u20130, CPU 1 has served the yellow ball toward the net and Player 1 waits near the right baseline."
+        }
+      ]
+    },
+    {
+      "id": "tetyis",
+      "content": "roms/Tetyis.p8.png",
+      "recording": "recordings/tetyis.rfr",
+      "goal": "Play Tetyis. B is O and A is X; use them to advance title screens, releasing between presses. Enter the well, spin and drop blocks, building a flat base and completing lines.",
+      "choices": [
+        "idle",
+        "b",
+        "a",
+        "up",
+        "left",
+        "right",
+        "down",
+        "down+a"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "The yellow square has landed on the horizontal cyan bar above the blue and green pieces. The new piece is outlined above the stack; no lines have cleared."
+        }
+      ]
+    },
+    {
+      "id": "matchy-matchy",
+      "content": "roms/Matchy Matchy.p8.png",
+      "recording": "recordings/matchy-matchy.rfr",
+      "goal": "Play Matchy Matchy. B is O and A is X; use them to advance title screens, releasing between presses. Start matching, move the selector and swap neighboring pieces to create matches and score.",
+      "choices": [
+        "idle",
+        "a",
+        "b",
+        "left",
+        "right",
+        "up",
+        "down",
+        "left+b"
+      ],
+      "decisions": 32,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 780,
+          "label": "On level 001 another pair has cleared from the left half of the animal board, leaving a gap beneath the top row. The score has climbed to 0030."
+        }
+      ]
+    }
+  ]
+}

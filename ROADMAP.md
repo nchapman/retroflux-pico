@@ -1,8 +1,9 @@
 # PICO-8 acceptance contract
 
-**Candidate still synthetic.** The [seed1 reference pilot](suites/gameplay/README.md#reviewed-pilot)
-passed independent replay and a geometry negative control. Begin the
-[port](PLAN.md) now; recording and implementation can proceed independently.
+**Candidate still synthetic.** All 25 reviewed games (23,728 steps) passed
+independent FAKE-08 seed1 self-replay. The [pilot](suites/gameplay/README.md#reviewed-pilot)
+also detected a deliberate geometry change. Use the frozen inputs for the
+[port](PLAN.md); no model session is needed.
 
 ## Scope
 

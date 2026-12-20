@@ -80,8 +80,11 @@ before expanding to 25 distinct games. Reference success is not candidate parity
 Use the [project workflow](https://github.com/nchapman/retroflux/blob/b7f3b5d229bfaa876a7c912f379677645ccb850d/docs/projects.md)
 to install approved plans and SHA-256 manifests under `acceptance/` and
 private locks, recordings and cartridge links in `.retroflux/gameplay/standard/`.
-Enable the suite table only after promotion. Until then `suite list` is empty
-and `doctor:public` has no acceptance suite to validate.
+The installed `standard` suite contains 25 distinct games and 23,728 steps.
+All 25 passed inspection, freeze and independent reference self-replay. Use
+the original files, including the exact lock and unmodified PNGs. Do not
+replace the reference with [official PICO-8 captures](../../docs/official-capture.md);
+those use a different runtime and are visual diagnostics only.
 
 ```sh
 mise run check

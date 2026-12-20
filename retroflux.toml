@@ -14,9 +14,9 @@ content = "PICO"
 presets = "suites/gameplay/presets/standard.json"
 player = "model"
 
-# [suites.standard]
-# mode = "standard"
-# group = "acceptance"
-# plan = "suites/gameplay/acceptance/standard.json"
-# workspace = "gameplay/standard"
-# pins = "suites/gameplay/acceptance/standard.sha256"
+[suites.standard]
+mode = "standard"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/standard.json"
+workspace = "gameplay/standard"
+pins = "suites/gameplay/acceptance/standard.sha256"
