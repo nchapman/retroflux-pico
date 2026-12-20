@@ -9,13 +9,27 @@ or change pins to explain a difference here.
 ## Start with Signal Run
 
 Load [Signal Run](../examples/signal-run.p8) in PICO-8 and type `run`.
-Catch the pulses to build a streak. Up/down takes control, O changes the
-instrument and X returns to autopilot. No input is needed for the demo.
+It boots into 18 two-second panels, then flies the course on autopilot.
+Use left/right to change panels, O to hold or resume the sequence, or X to
+skip to flight. Hold stops page progression, not the console clock or audio.
+On the input panel O enables a six-button test; press O+X together to leave it.
+In flight, use up/down to steer, O to change the instrument, X to resume
+autopilot or left to revisit the tests. Catch pulses to build a streak.
 
-The spinning spokes test clipped lines and camera offsets. The ship panel
-uses sprite RAM, map flags, copies, flips and scaling. The curves use fixed-point
-trigonometry. Each pink dot should sit under its white partner if `rnd(0)`
-leaves the seeded stream untouched. The bottom strip displays all 16 base inks.
+| Pages | What to inspect |
+| --- | --- |
+| 1–4 | Screen edges, checkerboard, single-pixel stripes, indexed color banks 0–15 and 128–143, draw/display remaps and transparency |
+| 5–7 | Outlined/filled shapes, rotating clipped lines with fractional endpoints, opaque and transparent fill masks |
+| 8–10 | Flipped and scaled sprites, scrolling map and layer masks, glyphs 32–159 |
+| 11–14 | Fixed-point arithmetic, seeded random sequences, RAM and register reads, closures, tables, strings and coroutine results |
+| 15–17 | Held buttons and repeats, all eight instruments in sequence, two-channel music loop and fade |
+| 18 | Guest clock and update count; moving markers at full and half cadence inside a 60 Hz callback, not a separate 30 Hz callback test |
+
+Numeric panels show measured values in hexadecimal. The two thin strips at
+y=114–115 encode up to eight raw 16.16 results, four per row, low bit first,
+using inks 5 and 10. This lets the comparator report numeric differences
+independently of glyph rendering. During flight, pink dots should sit directly
+under their white partners if `rnd(0)` leaves the seeded stream untouched.
 
 With the Python environment below and the [matching font](../README.md#build-and-test),
 run from the repository root:
@@ -27,12 +41,13 @@ python -B tools/signal_run.py --reference .retroflux/captures/signal-XXXXXXXX
 ```
 
 The first command runs the trusted default player (or `--binary PATH`) on a
-private copy of the original example. It samples 120 completed draws as PNGs
-before the next update. The SDK example skips its installation step and runs
-the same Lua with no input. Comparison truncates official RGB to RGB565 but
-does not normalize black or skip mismatches. Counts are pixel occurrences over
-all draws; draws start at 1 and coordinates at 0. Regions locate differences,
-not necessarily their cause. Exit codes: 0 exact, 1 differences, 2 capture or
+private copy of the original example. It samples the first draw of every
+15-draw interval during startup, then all 120 initial gameplay draws: 264 PNGs
+across 2,280 draws. The SDK example skips its installation step and runs the
+same Lua with no input. Comparison truncates official RGB to RGB565 but does
+not normalize black or skip mismatches. Counts are pixel occurrences over
+sampled draws only; absolute draw numbers start at 1 and coordinates at 0.
+Regions locate differences, not necessarily their cause. Exit codes: 0 exact, 1 differences, 2 capture or
 replay error. FAKE-08 compatibility differences are expected. Refresh the
 baseline for a different player version or after editing the cart or hook.
 

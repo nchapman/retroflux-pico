@@ -1,4 +1,4 @@
-"""Compare Signal Run's attract mode with a private PICO-8 screenshot baseline."""
+"""Compare Signal Run diagnostics and gameplay with a private PICO-8 baseline."""
 import argparse
 from array import array
 import hashlib
@@ -12,7 +12,20 @@ import tempfile
 from PIL import Image
 from pico8_capture import DEFAULT, PRIVATE, ROOT, run
 
-DRAWS = 120
+PAGES = ('display base hidden palette shapes lines patterns sprites map font '
+         'math rng memory lua input sfx music timing').split()
+PAGE_LENGTH = 120
+BOOT = len(PAGES) * PAGE_LENGTH
+# One sample per instrument, plus the original 120 consecutive gameplay draws.
+SAMPLES = [*range(1, BOOT + 1, 15), *range(BOOT + 1, BOOT + 121)]
+DRAWS = len(SAMPLES)
+READOUTS = {
+    'math': 'third floor overflow div0 sqrt sin atan2 rotate',
+    'rng': 'first second zero after-zero seed42 negative fraction pick',
+    'memory': 'clip pen sprite-page screen-page byte word overlap alias',
+    'lua': 'iteration capture substring split yield return',
+    'timing': 'time updates phase60 phase30',
+}
 SIZE = 128
 CART = ROOT / 'examples/signal-run.p8'
 # Sample the completed draw before the next update. GIF recording can change pixels.
@@ -20,12 +33,12 @@ HOOK = b'''
 local original_update=_update60
 local draws=0
 function _update60()
- if draws>0 then extcmd('screen',1) end
+ if draws>0 and (draws>%d or draws%%15==1) then extcmd('screen',1) end
  if draws==%d then printh('signal:complete') stop() end
  original_update()
  draws+=1
 end
-''' % DRAWS
+''' % (BOOT, SAMPLES[-1])
 
 
 def region(x, y):
@@ -52,7 +65,7 @@ def capture(binary, source):
         output = work / 'out'
         output.mkdir()
         (work / 'signal.p8').write_bytes(source)
-        lines = run(binary, work, 'signal.p8', 20)
+        lines = run(binary, work, 'signal.p8', 30 + SAMPLES[-1] / 60)
         if b'signal:complete' not in lines or len(list(output.glob('*.png'))) != DRAWS:
             raise ValueError('incomplete official capture')
         frames = bytearray()
@@ -71,24 +84,51 @@ def capture(binary, source):
         return dest
 
 
+def word(frame, slot):
+    """Decode the cart's two-row, low-bit-first 16.16 readout, without OCR."""
+    start = 114 * SIZE + slot * 32
+    value = 0
+    for bit, color in enumerate(frame[start:start+32]):
+        if color not in (0x5aa9, 0xff64):  # inks 5 and 10 in RGB565
+            # A rendering difference must not discard the other probe results.
+            return None
+        if color == 0xff64:
+            value |= 1 << bit
+    return value
+
+
+def hex_word(value):
+    return 'invalid ink' if value is None else f'{value:08x}'
+
+
 def compare(rgb, native):
     count = SIZE * SIZE * DRAWS
     if len(rgb) != count * 3 or len(native) != count * 2:
-        raise ValueError('expected 120 complete 128x128 frames on both sides')
+        raise ValueError(f'expected {DRAWS} complete 128x128 frames on both sides')
     pixels = array('H', native)
     if sys.byteorder != 'little':
         pixels.byteswap()
-    errors = {}
-    for i, actual in enumerate(pixels):
-        r, g, b = rgb[3*i:3*i+3]
-        expected = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-        if actual != expected:
-            draw, pos = divmod(i, SIZE * SIZE)
-            y, x = divmod(pos, SIZE)
-            key = region(x, y)
-            record = errors.setdefault(key, {'pixels': 0, 'first': (draw+1, x, y, expected, actual)})
-            record['pixels'] += 1
-    return errors
+    errors, values = {}, {}
+    for sample, draw in enumerate(SAMPLES):
+        page = PAGES[(draw-1) // PAGE_LENGTH] if draw <= BOOT else None
+        start = sample * SIZE * SIZE
+        frame = pixels[start:start+SIZE*SIZE]
+        data = rgb[3*start:3*(start+SIZE*SIZE)]
+        reference = array('H', (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+                               for r, g, b in zip(data[::3], data[1::3], data[2::3])))
+        if reference == frame:
+            continue
+        for pos, (expected, actual) in enumerate(zip(reference, frame)):
+            if expected != actual:
+                y, x = divmod(pos, SIZE)
+                key = page or 'game/' + region(x, y)
+                record = errors.setdefault(key, {'pixels': 0, 'first': (draw, x, y, expected, actual)})
+                record['pixels'] += 1
+        for slot, label in enumerate(READOUTS.get(page, '').split()):
+            expected, actual = word(reference, slot), word(frame, slot)
+            if expected != actual:
+                values.setdefault(f'{page}/{label}', (draw, expected, actual))
+    return errors, values
 
 
 def main():
@@ -109,12 +149,16 @@ def main():
         raise ValueError('stale source or damaged capture; capture a fresh reference')
     native = subprocess.check_output(['cargo', 'run', '--release', '--locked', '--example',
                                       'signal_run'], cwd=ROOT, timeout=600)
-    errors = compare(rgb, native)
-    print(f'{DRAWS} draws, {len(errors)} regions differ (official -> native RGB565)')
+    errors, values = compare(rgb, native)
+    print(f'{DRAWS} samples over {SAMPLES[-1]} draws (official -> native RGB565)')
+    print('Exact at all samples:', ', '.join(p for p in PAGES if p not in errors) or 'none')
+    print(f'{len(errors)} regions differ:')
     for key, record in errors.items():
         draw, x, y, expected, actual = record['first']
         print(f"{key:8} {record['pixels']:7} pixels; first draw {draw} at ({x},{y}): "
               f'{expected:04x} -> {actual:04x}')
+    for label, (draw, expected, actual) in values.items():
+        print(f'{label} at draw {draw} (raw 16.16): {hex_word(expected)} -> {hex_word(actual)}')
     return int(bool(errors))
 
 

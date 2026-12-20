@@ -1,3 +1,5 @@
+pub const BOOT_DRAWS: usize = 18 * 120;
+
 // The standalone cart generates all graphics and audio in Lua, so the
 // SDK fixture needs only the Lua section, not a text cartridge decoder.
 pub fn signal_run() -> Vec<u8> {
