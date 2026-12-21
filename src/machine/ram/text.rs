@@ -156,6 +156,15 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             ..Layout::default()
         };
         p.font(p.mode & CUSTOM != 0, &self.ram.0);
+        let size = self.ram.0[0x5f59];
+        if size & 15 != 0 {
+            p.width = i32::from(size & 15);
+            p.force_width = Some(p.width);
+        }
+        if size >> 4 != 0 {
+            p.height = i32::from(size >> 4);
+            p.force_height = Some(p.height);
+        }
         let mut input = Input(text);
         while let Some(ch) = input.byte() {
             if ch == 0 {

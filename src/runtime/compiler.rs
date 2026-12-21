@@ -35,6 +35,7 @@ pub(super) enum Results {
 
 #[derive(Debug)]
 pub(super) enum Destination {
+    Name(String),
     Local(usize),
     Global(Global),
     Field,
@@ -67,7 +68,7 @@ pub(super) enum Op {
     Leave,
     Mark,
     Bind(Vec<Name>),
-    Assign(Vec<Option<String>>),
+    Assign(Vec<Destination>),
     StoreMany(Vec<Destination>),
     Index(Option<String>),
     LocalIndex,
@@ -231,25 +232,24 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
                 }
             }
             Op::Assign(targets) => {
-                if let [Some(name)] = targets.as_slice() {
+                if let [Destination::Name(name)] = targets.as_slice() {
                     if let Some(depth) = offset(name) {
                         f.ops[pc] = Op::StoreLocal(depth);
                     } else if offset("_ENV").is_none() {
                         f.ops[pc] = Op::StoreGlobal(Global::new(name));
                     }
                 } else if targets.len() > 1 && offset("_ENV").is_none() {
-                    f.ops[pc] = Op::StoreMany(
-                        targets
-                            .iter()
-                            .map(|target| match target {
-                                None => Destination::Field,
-                                Some(name) => offset(name).map_or_else(
-                                    || Destination::Global(Global::new(name)),
-                                    Destination::Local,
-                                ),
-                            })
-                            .collect(),
-                    );
+                    let mut resolved = Vec::with_capacity(targets.len());
+                    for target in targets {
+                        resolved.push(match target {
+                            Destination::Name(name) => offset(name).map_or_else(
+                                || Destination::Global(Global::new(name)),
+                                Destination::Local,
+                            ),
+                            _ => Destination::Field,
+                        });
+                    }
+                    f.ops[pc] = Op::StoreMany(resolved);
                 }
             }
             Op::Index(name) => {
@@ -430,7 +430,7 @@ impl Compiler<'_> {
                     self.emit(Op::Bind(vec![name.as_str().into()]));
                     self.emit(Op::Mark);
                     self.expr(expr)?;
-                    self.emit(Op::Assign(vec![Some(name.clone())]));
+                    self.emit(Op::Assign(vec![Destination::Name(name.clone())]));
                 }
                 Stmt::Assign(lhs, rhs) => {
                     let targets = lhs
@@ -443,7 +443,7 @@ impl Compiler<'_> {
                 Stmt::Compound(lhs, op, rhs) => {
                     let target = self.target(lhs)?;
                     self.emit(Op::Mark);
-                    if let Some(name) = &target {
+                    if let Destination::Name(name) = &target {
                         self.emit(Op::Load(name.clone()));
                     } else {
                         self.emit(Op::ReadTarget);
@@ -557,13 +557,13 @@ impl Compiler<'_> {
         self.leave();
         Ok(())
     }
-    fn target(&mut self, e: &Expr) -> Result<Option<String>, String> {
+    fn target(&mut self, e: &Expr) -> Result<Destination, String> {
         match e {
-            Expr::Var(name) => Ok(Some(name.clone())),
+            Expr::Var(name) => Ok(Destination::Name(name.clone())),
             Expr::Index(obj, key) => {
                 self.expr(obj)?;
                 self.expr(key)?;
-                Ok(None)
+                Ok(Destination::Field)
             }
             _ => Err("invalid assignment target".into()),
         }

@@ -21,6 +21,8 @@ pub(crate) struct Audio {
     tracks: [Channel; 4],
     noise: Noise,
     startup: bool,
+    #[serde(default)]
+    queued_pcm: u16,
 }
 
 #[derive(serde::Deserialize)]
@@ -31,6 +33,8 @@ struct SavedAudio {
     noise: Noise,
     #[serde(default)]
     startup: bool,
+    #[serde(default)]
+    queued_pcm: u16,
 }
 
 impl From<SavedAudio> for Audio {
@@ -53,6 +57,7 @@ impl From<SavedAudio> for Audio {
             tracks,
             noise: saved.noise,
             startup: saved.startup,
+            queued_pcm: saved.queued_pcm,
         }
     }
 }
@@ -169,6 +174,16 @@ fn mix_pairs([first, second]: [i32; 2]) -> i32 {
 }
 
 impl Audio {
+    // The 0.2.7 -x player reports cumulative queued bytes across flips.
+    // This models queue status, not the separate serial PCM output path.
+    pub fn queue_pcm(&mut self, bytes: u16) {
+        self.queued_pcm = self.queued_pcm.wrapping_add(bytes);
+    }
+
+    pub fn queued_pcm(&self) -> u16 {
+        self.queued_pcm
+    }
+
     pub(crate) fn desktop_start(&mut self) {
         // The first render selects the host clock, including after restore.
         self.startup = true;

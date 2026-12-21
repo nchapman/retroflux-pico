@@ -161,6 +161,9 @@ struct Frame {
     scopes: Vec<Option<Id>>,
     stack: Vec<Value>,
     marks: Vec<usize>,
+    // Remaining targets and field-stack boundary while __newindex runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignment: Option<(usize, usize)>,
     args: Vec<Value>,
     results: Results,
 }
@@ -174,6 +177,7 @@ impl Frame {
             scopes: vec![],
             stack: vec![],
             marks: vec![],
+            assignment: None,
             args: vec![],
             results,
         }
@@ -257,6 +261,13 @@ impl Frame {
 // The buffers and frame header are reused together.
 type Frames = Vec<Box<Frame>>;
 
+// A __newindex callable and its receiver, key and value.
+type PendingWrite = Option<(Value, [Value; 3])>;
+
+// Guest calls use an explicit stack. Allow deep recursive traversals without
+// relying on the native stack, while retaining a finite per-VM guard.
+const MAX_FRAMES: usize = 16_384;
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Vm {
     objects: Vec<Object>,
@@ -284,7 +295,7 @@ impl Vm {
         }
     }
     pub fn validate(&mut self, program: &Program) -> Result<(), &'static str> {
-        if self.frames.len() > 256 || self.objects.len() > 131072 || self.data(0).is_err() {
+        if self.frames.len() > MAX_FRAMES || self.objects.len() > 131072 || self.data(0).is_err() {
             return Err("invalid VM size or globals");
         }
         // Snapshots are taken between host steps. A coroutine yield
@@ -304,7 +315,9 @@ impl Vm {
                 Object::Closure(code, _) => *code >= program.0.len(),
                 Object::Thread(Thread::Running) => true,
                 Object::Thread(Thread::Paused(frames, _)) => {
-                    frames.is_empty() || frames.len() >= 256 || !frames.iter().all(|f| valid(f))
+                    frames.is_empty()
+                        || frames.len() >= MAX_FRAMES
+                        || !frames.iter().all(|f| valid(f))
                 }
                 _ => false,
             })
@@ -383,7 +396,8 @@ impl Vm {
             Op::LoadGlobal(global) => self.push(self.load_global(global)?)?,
             Op::StoreGlobal(global) => {
                 let v = self.frame()?.single()?;
-                self.store_global(global, v)?;
+                let pending = self.store_global(global, v)?;
+                return self.finish_write(program, devices, pending);
             }
             Op::ReadField(field) => {
                 self.spend(1 + field.key.bytes_len() / 16)?;
@@ -404,8 +418,10 @@ impl Vm {
                 let args = self.frame()?.args.clone();
                 self.frame()?.accept(*results, args);
             }
-            Op::Assign(targets) => self.assign(targets)?,
-            Op::StoreMany(targets) => self.store_many(targets)?,
+            Op::Assign(targets) | Op::StoreMany(targets) => {
+                let pending = self.assign(targets)?;
+                return self.finish_write(program, devices, pending);
+            }
             Op::Index(_) | Op::LocalIndex => {
                 let k = self.pop()?;
                 let t = self.pop()?;
@@ -499,6 +515,10 @@ impl Vm {
                 }
             }
         }
+        self.recycle(frame);
+        Ok(())
+    }
+    fn recycle(&mut self, mut frame: Box<Frame>) {
         if frame.stack.capacity() <= 256
             && frame.args.capacity() <= 256
             && self.spare_frames.len() < 32
@@ -511,61 +531,67 @@ impl Vm {
             frame.env = None;
             self.spare_frames.push(frame);
         }
-        Ok(())
     }
-    fn store_many(&mut self, targets: &[Destination]) -> Answer<()> {
+    fn finish_write(
+        &mut self,
+        program: &Program,
+        devices: &mut impl Devices,
+        pending: PendingWrite,
+    ) -> Answer<bool> {
+        let Some((function, args)) = pending else {
+            return Ok(false);
+        };
+        let frame = self.frame()?;
+        frame.stack.push(function);
+        frame.marks.push(frame.stack.len());
+        frame.stack.extend(args);
+        self.call(program, devices, Results::Discard)
+    }
+    fn assign(&mut self, targets: &[Destination]) -> Answer<PendingWrite> {
         let frame = self.frame()?;
         let start = frame.marks.pop().ok_or("missing assignment mark")?;
-        if start > frame.stack.len() {
+        let (count, mut fields) = frame.assignment.take().unwrap_or((targets.len(), start));
+        if start > frame.stack.len() || fields > start || count > targets.len() {
             return Err("invalid assignment mark".into());
         }
-        let mut fields = start;
-        // Targets are stacked below their RHS. Move values in place before
-        // truncating so assignments with missing or extra results need no Vec.
-        for (i, target) in targets.iter().enumerate().rev() {
+        // Targets are stacked below their RHS. Commit from right to left,
+        // keeping unevaluated writes rooted if a metamethod suspends us.
+        for (i, target) in targets[..count].iter().enumerate().rev() {
             let v = self
                 .frame()?
                 .stack
                 .get_mut(start + i)
                 .map(std::mem::take)
                 .unwrap_or_default();
-            match target {
-                Destination::Local(depth) => *self.slot(*depth)? = v,
+            let pending = match target {
+                Destination::Name(name) => self.store(name, v)?,
+                Destination::Local(depth) => {
+                    *self.slot(*depth)? = v;
+                    None
+                }
                 Destination::Global(key) => self.store_global(key, v)?,
                 Destination::Field => {
                     fields = fields.checked_sub(2).ok_or("missing target")?;
                     let stack = &mut self.frame()?.stack;
                     let t = std::mem::take(&mut stack[fields]);
                     let k = std::mem::take(&mut stack[fields + 1]);
-                    self.set(&t, k, v)?;
+                    self.new_index(t, k, v)?
                 }
+            };
+            if pending.is_some() {
+                let frame = self.frame()?;
+                if i == 0 {
+                    frame.stack.truncate(fields);
+                } else {
+                    frame.assignment = Some((i, fields));
+                    frame.marks.push(start);
+                    frame.pc -= 1;
+                }
+                return Ok(pending);
             }
         }
         self.frame()?.stack.truncate(fields);
-        Ok(())
-    }
-    fn assign(&mut self, targets: &[Option<String>]) -> Answer<()> {
-        if let [target] = targets {
-            let v = self.frame()?.single()?;
-            if let Some(name) = target {
-                return self.store(name, v);
-            }
-            let k = self.pop()?;
-            let t = self.pop()?;
-            return self.set(&t, k, v);
-        }
-        let mut values = self.frame()?.list()?;
-        values.resize(targets.len(), Value::Nil);
-        for (name, v) in targets.iter().zip(values).rev() {
-            if let Some(name) = name {
-                self.store(name, v)?;
-            } else {
-                let k = self.pop()?;
-                let t = self.pop()?;
-                self.set(&t, k, v)?;
-            }
-        }
-        Ok(())
+        Ok(None)
     }
     #[inline]
     fn slot(&mut self, depth: usize) -> Answer<&mut Value> {
@@ -596,7 +622,7 @@ impl Vm {
         let (key, value) = match self.slot(2)? {
             Value::Function(id) if names.len() == 1 => {
                 let id = *id;
-                if self.frames.len() >= 256 {
+                if self.frames.len() >= MAX_FRAMES {
                     return Ok(false);
                 }
                 let Some(&Object::Closure(code, Some(env))) = self.objects.get(id) else {
@@ -656,7 +682,7 @@ impl Vm {
         if !matches!(self.objects.get(id), Some(Object::Closure(1, _)))
             || !self.data(table)?.empty_sequence()
             || !self.free.room_for(7)
-            || self.frames.len() >= 255
+            || self.frames.len() >= MAX_FRAMES - 1
         {
             return Ok(false);
         }
@@ -734,6 +760,23 @@ impl Vm {
                     (Results::Many, [Value::Table(t)]) => self.empty_all(program, id, *t, start)?,
                     _ => false,
                 };
+                // Only a bare return f(...) forwards the caller's result mode.
+                // A preceding return value needs its own frame to survive.
+                let frame = &self.frames[caller];
+                if !skipped
+                    && matches!(results, Results::Many)
+                    && frame.marks.last() == Some(&(start - 1))
+                    && matches!(
+                        program.0[frame.function].ops.get(frame.pc),
+                        Some(Op::Return)
+                    )
+                {
+                    let mode = frame.results;
+                    let frame = self.frames.pop().ok_or("missing caller")?;
+                    self.recycle(frame);
+                    self.invoke_args(program, id, &mut stack[start..], mode)?;
+                    return Ok(false);
+                }
                 if !skipped {
                     self.invoke_args(program, id, &mut stack[start..], results)?;
                 }
@@ -788,7 +831,7 @@ impl Vm {
         args: &mut [Value],
         results: Results,
     ) -> Answer<()> {
-        if self.frames.len() >= 256 {
+        if self.frames.len() >= MAX_FRAMES {
             return Err("guest call stack overflow".into());
         }
         let Some(&Object::Closure(code, env)) = self.objects.get(id) else {
@@ -837,7 +880,7 @@ impl Vm {
         match state {
             Thread::New(f) => self.invoke_args(program, f, &mut args, Results::Many)?,
             Thread::Paused(mut frames, mode) => {
-                if depth + frames.len() > 256 {
+                if depth + frames.len() > MAX_FRAMES {
                     return Err("guest call stack overflow".into());
                 }
                 frames

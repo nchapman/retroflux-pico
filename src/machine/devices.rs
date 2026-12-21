@@ -90,12 +90,12 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         if range == 0 {
             return 0;
         }
-        let a = self.read(0x5f44, 4) as u32;
-        let b = (self.read(0x5f48, 4) as u32)
+        let a = self.read(0x5f48, 4) as u32;
+        let b = (self.read(0x5f44, 4) as u32)
             .rotate_left(16)
             .wrapping_add(a);
-        self.write(0x5f44, 4, a.wrapping_add(b) as i32);
-        self.write(0x5f48, 4, b as i32);
+        self.write(0x5f48, 4, a.wrapping_add(b) as i32);
+        self.write(0x5f44, 4, b as i32);
         b.checked_rem(range as u32).unwrap_or(0) as i32
     }
     fn sample_graphics(&self, name: &str, a: i32, b: i32) -> i32 {
@@ -142,8 +142,8 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                     0 => 0xdeadbeefu32 as i32,
                     n => n,
                 };
-                self.write(0x5f44, 4, seed);
-                self.write(0x5f48, 4, seed ^ 0xbead29bau32 as i32);
+                self.write(0x5f48, 4, seed);
+                self.write(0x5f44, 4, seed ^ 0xbead29bau32 as i32);
                 for _ in 0..32 {
                     // Seed warm-up must advance even when rnd(0) would not.
                     self.random(1);
@@ -155,7 +155,8 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 let count = if args.len() < 2 {
                     1
                 } else {
-                    int(1).clamp(0, 8192) as usize
+                    // Signed 16.16 already bounds a single read to 32,767 values.
+                    int(1).max(0) as usize
                 };
                 return Ok((0..count)
                     .map(|i| Value::Num(self.read(addr + i * width, width)))
@@ -193,6 +194,11 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 }
                 return Ok(vec![]);
             }
+            "serial" if address() == 0x808 => {
+                let count = int(2).max(0);
+                self.audio.queue_pcm(count as u16);
+                Value::int(count)
+            }
             "printh" | "menuitem" | "serial" => return Ok(vec![]),
             "print" => {
                 let formatted;
@@ -225,7 +231,7 @@ impl<F> Console<'_, F> {
             4 | 6 | 31 | 100 => Value::string(vec![]),
             28 | 30 | 120..=122 => Value::Bool(false),
             101 => Value::Nil,
-            108 => Value::int(32),
+            109 | 111 => Value::int(256),
             5 => Value::int(22),
             7 | 8 => Value::int(60),
             _ => Value::int(0),
@@ -263,6 +269,9 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
             }
             if name == "stat" {
                 let addr = nums.first().copied().unwrap_or_default() >> 16;
+                if addr == 108 {
+                    return Ok(vec![Value::int(self.audio.queued_pcm().into())]);
+                }
                 return Ok(vec![Self::status(addr as u16 as usize)]);
             }
         }

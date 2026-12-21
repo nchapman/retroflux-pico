@@ -573,3 +573,138 @@ fn string_index_returns_nil_outside_the_string_and_terminates_all() {
         ]
     );
 }
+
+#[test]
+fn repeated_local_append_preserves_saved_prefixes_within_one_step() {
+    let program = Program::compile(
+        br#"local s,piece,saved="","x"
+            for i=1,20000 do
+                s=s..piece
+                if i==77 then saved=s piece="y" end
+            end
+            printh(#s..":"..#saved..":"..sub(s,76,79)..":"..sub(saved,-1))"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [vec![Value::name("20000:77:xxyy:x")]]);
+}
+
+#[test]
+fn scanning_a_long_string_with_ord_finishes_in_one_step() {
+    let program = Program::compile(
+        br#"local s="abc"
+            for i=1,13 do s=s..s end
+            local n=0
+            for i=1,#s do n+=ord(s,i)-97 end
+            printh(n)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [vec![Value::int(24576)]]);
+}
+
+#[test]
+fn deep_non_tail_calls_unwind_in_order() {
+    let program = Program::compile(
+        br#"local function sum(n)
+                if n==0 then return 0 end
+                return 1+sum(n-1)
+            end
+            printh(sum(512))"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [vec![Value::int(512)]]);
+}
+
+#[test]
+fn tail_calls_forward_multiple_results_without_growing_the_stack() {
+    let program = Program::compile(
+        br#"local function descend(n)
+                if n==0 then return 4,5 end
+                return descend(n-1)
+            end
+            local function outer() return 3,descend(20000) end
+            printh(outer())"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [[3, 4, 5].map(Value::int)]);
+}
+
+#[test]
+fn optimized_append_and_non_tail_recursion_still_enforce_limits() {
+    for (source, message) in [
+        (
+            "local s='abcdefgh' for i=1,16 do s=s..s end local x=s..'!' s=s..x",
+            "string too large",
+        ),
+        (
+            "local function f() return 1+f() end f()",
+            "guest call stack overflow",
+        ),
+    ] {
+        let program = Program::compile(source.as_bytes()).unwrap();
+        let mut vm = Vm::new();
+        vm.install().unwrap();
+        let error = vm.run(&program, &mut Output::default()).unwrap_err();
+        assert!(error.ends_with(message), "{error}");
+    }
+}
+
+#[test]
+fn newindex_routes_missing_environment_and_field_writes_in_reverse_order() {
+    let program = Program::compile(
+        br#"local order=0
+            local sink={}
+            local proxy=setmetatable({present=false},{__newindex=function(obj,key,val)
+                order=order*10+val
+                rawset(sink,key,val)
+            end})
+            do
+                local _ENV=proxy
+                east,north=2,3
+                present=4
+            end
+            local relay=setmetatable({},{__newindex=proxy})
+            relay.width=5
+            rawset(proxy,'solid',6)
+            printh(order,sink.east,sink.north,sink.width,proxy.present,proxy.solid)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [[325, 2, 3, 5, 4, 6].map(Value::int)]);
+}
+
+#[test]
+fn newindex_resumes_remaining_targets_after_a_checkpoint() {
+    let program = Program::compile(
+        br#"local t=setmetatable({},{__newindex=function(obj,key,value)
+                flip()
+                rawset(obj,key,value)
+            end})
+            local n=0
+            t.a,n,t.b=3,4,5
+            printh(t.a,n,t.b)"#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.install().unwrap();
+    let mut output = Output::default();
+    for _ in 0..2 {
+        vm.run(&program, &mut output).unwrap();
+        assert!(output.0.is_empty());
+        vm = serde_json::from_slice(&serde_json::to_vec(&vm).unwrap()).unwrap();
+        vm.validate(&program).unwrap();
+    }
+    vm.run(&program, &mut output).unwrap();
+    assert_eq!(output.0, [[3, 4, 5].map(Value::int)]);
+}
+
+#[test]
+fn newindex_accepts_native_functions_and_bounds_table_cycles() {
+    let program =
+        Program::compile(b"local t=setmetatable({},{__newindex=rawset}) t[3]=9 printh(t[3])")
+            .unwrap();
+    assert_eq!(run(&program).0, [[Value::int(9)]]);
+    let program = Program::compile(b"local t={} setmetatable(t,{__newindex=t}) t.x=1").unwrap();
+    let mut vm = Vm::new();
+    vm.install().unwrap();
+    let error = vm.run(&program, &mut Output::default()).unwrap_err();
+    assert!(error.ends_with("cyclic __newindex"), "{error}");
+}

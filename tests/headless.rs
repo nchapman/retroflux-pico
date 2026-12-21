@@ -11,6 +11,64 @@ fn load(source: &[u8]) -> TestHost<Core> {
 const DRAW: &[u8] = b"function _init() cls(8) end function _draw() pset(1,0,7) end";
 
 #[test]
+fn palette_tables_wrap_numeric_keys_including_the_sixteenth_entry() {
+    let mut host = load(
+        br#"
+        pal({[16]=7,[17]=9,[-1]=7})
+        if peek(0x5f00)==23 and peek(0x5f01)==9 and peek(0x5f0f)==7 then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn nested_shorthand_stops_at_the_same_newline() {
+    let mut host = load(b"local x=0\nif(false)x+=1 if(true)x+=2\nx+=4\nif x==4 then cls(8) end");
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn pcm_queue_reports_written_samples_across_flips() {
+    let mut host = load(
+        br#"
+        local target=stat(109)
+        local n=serial(0x808,0x4300,target)
+        flip()
+        if target==256 and stat(111)==target and n==256 and stat(108)==n then cls(8) end
+    "#,
+    );
+    host.run_frames(3).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn random_registers_expose_output_before_accumulator() {
+    let mut host = load(
+        br#"
+        srand(67)
+        if $0x5f44==0x3bd8.4015 and $0x5f48==0x7c46.3af0
+            and rnd()==0x0.76c8 and $0x5f44==0xbc5b.76c8 then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
 fn official_zero_range_preserves_the_first_seeded_draw() {
     let mut host = load(b"srand(1) if rnd(0)==0 and rnd(8)==0x0007.14b7 then cls(8) end");
     host.run_frames(2).unwrap();
@@ -670,4 +728,19 @@ fn watch_observes_the_actual_packed_framebuffer_write() {
     let pixels = sinks.video.last_frame().unwrap().data.to_vec();
     sinks.run_frames(3).unwrap();
     assert_eq!(sinks.video.last_frame().unwrap().data, pixels);
+}
+
+#[test]
+fn bulk_peek_and_chr_keep_results_past_eight_kib() {
+    let mut host = load(
+        br#"poke(8192,127)
+            local s=chr(peek(0,32767))
+            if #s==32767 and ord(s,8193)==127 and select('#',peek2(0,8193))==8193
+                and select('#',peek4(0,8193))==8193 then cls(8) end"#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
 }

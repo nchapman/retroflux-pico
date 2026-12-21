@@ -31,13 +31,16 @@ impl Vm {
                 }
                 Value::string(slice.to_vec())
             }
-            "chr" => Value::string(
-                args.iter()
-                    .take(8192)
-                    .map(|v| (v.number() >> 16) as u8)
-                    .collect(),
-            ),
-            "ord" => return Ok(Some(ord(args)?)),
+            "chr" => {
+                check_size(args.len())?;
+                self.spend(args.len())?;
+                Value::string(args.iter().map(|v| (v.number() >> 16) as u8).collect())
+            }
+            "ord" => {
+                let values = ord(args)?;
+                self.spend(values.len().saturating_sub(1))?;
+                return Ok(Some(values));
+            }
             "split" => {
                 if matches!(first, None | Some(Value::Nil)) {
                     return Ok(Some(Vec::new()));
@@ -85,7 +88,7 @@ impl Vm {
     }
 }
 
-fn check_size(len: usize) -> Result<(), String> {
+pub(super) fn check_size(len: usize) -> Result<(), String> {
     if len > MAX_BYTES {
         Err("string too large".into())
     } else {
@@ -246,8 +249,8 @@ fn tonum(value: Option<&Value>, flags: Option<&Value>) -> Option<Value> {
         _ => return None,
     };
     let flags = flags.and_then(whole).unwrap_or(0);
-    // z8lua shifts flagged input before converting the integer to fix32.
-    // Accumulate directly instead of writing into the reference's hex buffer.
+    // Flag 2 interprets the parsed integer as raw 16.16 bits, including
+    // the low word used by packed memory writes.
     let bits = if flags & 1 != 0 {
         bytes.iter().fold(0u32, |n, &b| {
             (n << 4) | char::from(b).to_digit(16).unwrap_or(0)
@@ -271,11 +274,11 @@ fn tonum(value: Option<&Value>, flags: Option<&Value>) -> Option<Value> {
     } else {
         return fixed::parse(bytes).map(Value::Num);
     };
-    Some(Value::int(if flags & 2 != 0 {
-        (bits >> 16) as i32
+    Some(if flags & 2 != 0 {
+        Value::Num(bits as i32)
     } else {
-        bits as i32
-    }))
+        Value::int(bits as i32)
+    })
 }
 
 fn select(args: &[Value]) -> Result<Vec<Value>, String> {
@@ -399,12 +402,23 @@ mod tests {
         assert_eq!(tonum(Some(&Value::Bool(true)), None), Some(Value::int(1)));
         assert_eq!(tonum(Some(&bytes(b"12\0x")), None), Some(Value::int(12)));
         assert_eq!(tonum(Some(&bytes(b"bad")), None), None);
-        for (flag, input, expected) in
-            [(1, "f?", 240), (2, " -32768x", -1), (3, "1234abcd", 0x1234)]
-        {
+        assert_eq!(
+            tonum(Some(&bytes(b"f?")), Some(&Value::int(1))),
+            Some(Value::int(240))
+        );
+    }
+
+    #[test]
+    fn raw_numeric_strings_preserve_all_four_bytes() {
+        for (flag, input, expected) in [
+            (2, " -32768x", -32768),
+            (2, "12345678", 12345678),
+            (3, "1234abcd", 0x1234abcd),
+            (3, "dddddddd", 0xdddd_ddddu32 as i32),
+        ] {
             assert_eq!(
                 tonum(Some(&bytes(input.as_bytes())), Some(&Value::int(flag))),
-                Some(Value::int(expected))
+                Some(Value::Num(expected))
             );
         }
     }

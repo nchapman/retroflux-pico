@@ -232,6 +232,7 @@ impl Parser<'_> {
     }
 
     fn conditional(&mut self) -> Parsed<Stmt> {
+        let enclosing_short = self.emit_eol;
         let line = self.line();
         let condition = self.condition()?;
         let short = self.line() == line
@@ -256,11 +257,12 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
-        self.finish(short)?;
+        self.finish(short, enclosing_short)?;
         Ok(Stmt::If(cases, otherwise))
     }
 
     fn while_loop(&mut self) -> Parsed<Stmt> {
+        let enclosing_short = self.emit_eol;
         let line = self.line();
         let condition = self.condition()?;
         let short = self.line() == line
@@ -273,16 +275,19 @@ impl Parser<'_> {
             self.expect("do")?;
         }
         let body = self.loop_body()?;
-        self.finish(short)?;
+        self.finish(short, enclosing_short)?;
         Ok(Stmt::While(condition, body))
     }
 
-    fn finish(&mut self, short: bool) -> Parsed<()> {
+    fn finish(&mut self, short: bool, enclosing_short: bool) -> Parsed<()> {
         if !short {
             return self.expect("end");
         }
         if self.kind() == &Kind::Eol {
-            self.advance();
+            // One newline closes all nested shorthand statements.
+            if !enclosing_short {
+                self.advance();
+            }
         } else if self.follows_block() {
             self.emit_eol = false;
         } else {

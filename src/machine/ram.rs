@@ -39,8 +39,8 @@ impl Ram {
             b = b.rotate_left(16).wrapping_add(a);
             a = a.wrapping_add(b);
         }
-        data[0x44..0x48].copy_from_slice(&a.to_le_bytes());
-        data[0x48..0x4c].copy_from_slice(&b.to_le_bytes());
+        data[0x44..0x48].copy_from_slice(&b.to_le_bytes());
+        data[0x48..0x4c].copy_from_slice(&a.to_le_bytes());
         data[0x60..0x70].copy_from_slice(&[
             0, 1, 18, 19, 36, 21, 214, 103, 72, 73, 154, 59, 220, 93, 142, 239,
         ]);

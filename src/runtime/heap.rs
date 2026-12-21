@@ -1,6 +1,6 @@
 //! Stable handles keep closures and cyclic tables intact across snapshots.
 use super::{Answer, Frame, Id, Thread, Value, Vm, compiler::Global};
-use super::{Name, handles::Handles};
+use super::{Name, PendingWrite, handles::Handles};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 
@@ -103,6 +103,9 @@ impl Table {
     }
 
     #[inline]
+    pub(super) fn has_metatable(&self) -> bool {
+        self.meta.is_some()
+    }
     pub(super) fn empty_sequence(&self) -> bool {
         self.array.is_empty() && self.meta.is_none()
     }
@@ -449,7 +452,10 @@ impl Vm {
         else {
             return Ok(None);
         };
-        if function.params.len() != 2 || self.frames.len() >= 256 || !self.free.room_for(2) {
+        if function.params.len() != 2
+            || self.frames.len() >= super::MAX_FRAMES
+            || !self.free.room_for(2)
+        {
             return Ok(None);
         }
         let source = self.data(id)?;
@@ -523,6 +529,30 @@ impl Vm {
             }
         }
         Ok(None)
+    }
+    // Assignment follows __newindex only for absent keys. Keep set() raw
+    // for rawset, constructors and library operations.
+    pub(super) fn new_index(&mut self, mut t: Value, k: Value, v: Value) -> Answer<PendingWrite> {
+        for _ in 0..64 {
+            let Value::Table(id) = t else {
+                return Err("assignment to non-table".into());
+            };
+            let table = self.data(id)?;
+            if table.meta.is_some() && table.get(&k).is_none() {
+                match self.meta(id, "__newindex")? {
+                    f @ (Value::Function(_) | Value::Native(_)) => return Ok(Some((f, [t, k, v]))),
+                    Value::Table(next) => {
+                        t = Value::Table(next);
+                        continue;
+                    }
+                    Value::Nil => (),
+                    _ => return Err("invalid __newindex".into()),
+                }
+            }
+            self.set(&t, k, v)?;
+            return Ok(None);
+        }
+        Err("cyclic __newindex".into())
     }
     pub(super) fn set(&mut self, t: &Value, k: Value, v: Value) -> Answer<()> {
         let Value::Table(id) = t else {
@@ -604,7 +634,10 @@ impl Vm {
         self.get(&Value::Table(0), &global.key)
     }
 
-    pub(super) fn store_global(&mut self, global: &Global, value: Value) -> Answer<()> {
+    pub(super) fn store_global(&mut self, global: &Global, value: Value) -> Answer<PendingWrite> {
+        if self.data(0)?.meta.is_some() {
+            return self.new_index(Value::Table(0), global.key.clone(), value);
+        }
         let cost = self.data(0)?.fields.len() / 8 + 1;
         self.spend(cost)?;
         let Object::Table(table) = &mut self.objects[0] else {
@@ -616,7 +649,7 @@ impl Vm {
             global.slot.set(table.fields.len());
             table.insert(global.key.clone(), value);
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn load(&mut self, name: &str) -> Answer<Value> {
@@ -628,15 +661,15 @@ impl Vm {
         let env = self.environment()?;
         self.lookup(&env, &Value::name(name))
     }
-    pub(super) fn store(&mut self, name: &str, v: Value) -> Answer<()> {
+    pub(super) fn store(&mut self, name: &str, v: Value) -> Answer<PendingWrite> {
         if let Some(id) = self.local(name)?
             && let Object::Local(_, slot, _, _) = &mut self.objects[id]
         {
             *slot = v;
-            return Ok(());
+            return Ok(None);
         }
         let env = self.environment()?;
-        self.set(&env, Value::name(name), v)
+        self.new_index(env, Value::name(name), v)
     }
     pub(super) fn collect(&mut self) -> Answer<()> {
         for f in &mut self.frames {

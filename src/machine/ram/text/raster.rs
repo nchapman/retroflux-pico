@@ -91,12 +91,18 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             let delta = i32::from(ram[FONT + 1]) - i32::from(ram[FONT]);
             (rows, 8, i32::from(ram[FONT + 2]), delta)
         } else {
-            (tiny::rows(code), if wide { 8 } else { 4 }, 5, 4)
+            let extra = if ram[0x5f59] & 15 != 0 {
+                8 - p.width
+            } else {
+                4
+            };
+            (tiny::rows(code), if wide { 8 } else { 4 }, 5, extra)
         };
         let glyph = Glyph {
             rows,
             width: p
                 .force_width
+                .filter(|_| !wide || ram[0x5f59] & 15 == 0)
                 .filter(|&w| w < 4)
                 .map_or(width, |w| w + 4 * i32::from(wide)),
             height: p.force_height.filter(|&h| h < 5).unwrap_or(height),

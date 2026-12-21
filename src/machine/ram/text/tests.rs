@@ -10,6 +10,14 @@ fn print(r: &mut Ram, s: &[u8], args: &[i32]) -> i32 {
 }
 
 #[test]
+fn packed_size_sets_line_spacing_and_keeps_extended_glyph_advance() {
+    let mut r = Ram::new(&[]);
+    r.0[0x5f59] = 0x83;
+    assert_eq!(print(&mut r, b"a\na\x97", &[0, 0, 7]), 11);
+    assert_eq!(r.0[Y], 16);
+}
+
+#[test]
 fn ascii_and_cursor_overloads() {
     let mut r = Ram::new(&[]);
     assert_eq!(print(&mut r, b"A9!", &[3]), 12);

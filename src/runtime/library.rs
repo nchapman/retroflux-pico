@@ -106,9 +106,7 @@ impl Vm {
             ".." => {
                 let mut s = a.bytes();
                 s.extend(b.bytes());
-                if s.len() > 1 << 20 {
-                    return Err("string too large".into());
-                }
+                super::strings::check_size(s.len())?;
                 Value::string(s)
             }
             _ => Value::Num(
@@ -124,6 +122,9 @@ impl Vm {
         devices: &mut impl Devices,
     ) -> Answer<Vec<Value>> {
         self.spend(match name {
+            "peek" | "peek2" | "peek4" => args
+                .get(1)
+                .map_or(1, |count| (count.number() >> 16).max(1) as usize),
             "cls" => 8198,
             "map" | "mapdraw" | "sspr" | "memcpy" | "memset" | "reload" => 8192,
             "rectfill" | "circfill" | "spr" | "line" | "rect" | "circ" | "tline" | "rrect"
@@ -204,12 +205,18 @@ impl Vm {
             }
             "assert" if a.truth() => return Ok(args.to_vec()),
             "error" | "assert" => return Err("guest assertion or error".into()),
-            "pal" if matches!(a, Value::Table(_)) => {
-                for i in 0..16 {
-                    let k = Value::int(i);
-                    let v = self.get(a, &k)?;
-                    if v != Value::Nil {
-                        devices.call("pal", &[k, v, b.clone()])?;
+            "pal" => {
+                let Value::Table(id) = a else {
+                    return devices.call(name, args);
+                };
+                // Like scalar pal(), table keys wrap modulo 16. In particular
+                // the final entry of a 16-element list maps colour zero.
+                let mut key = Value::Nil;
+                while let Some((k, v)) = self.data(*id)?.next(&key) {
+                    self.spend(1)?;
+                    key = k;
+                    if matches!(key, Value::Num(_)) {
+                        devices.call("pal", &[key.clone(), v, b.clone()])?;
                     }
                 }
                 return Ok(vec![]);

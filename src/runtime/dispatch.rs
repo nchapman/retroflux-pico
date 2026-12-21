@@ -317,20 +317,39 @@ impl Frame {
         Ok(())
     }
     #[inline]
-    fn write_field(&mut self, objects: &mut [Object], fuel: &mut usize, init: bool) -> Answer<()> {
-        let v = if init { self.pop()? } else { self.single()? };
-        let k = self.pop()?;
-        let Some(Value::Table(id)) = self.stack.last() else {
+    fn write_field(&mut self, op: &Op, objects: &mut [Object], fuel: &mut usize) -> Answer<bool> {
+        let init = match op {
+            Op::Field => true,
+            Op::Assign(targets) if matches!(targets.as_slice(), [super::Destination::Field]) => {
+                false
+            }
+            _ => return Ok(false),
+        };
+        let end = if init {
+            self.stack.len().checked_sub(1)
+        } else {
+            self.marks.last().copied()
+        };
+        let Some(Value::Table(id)) = end
+            .and_then(|n| n.checked_sub(2))
+            .and_then(|i| self.stack.get(i))
+        else {
             return Err("assignment to non-table".into());
         };
         let Some(Object::Table(table)) = objects.get_mut(*id) else {
             return Err("invalid table".into());
         };
+        // Leave the operands intact when a write may call guest code.
+        if !init && table.has_metatable() {
+            return Ok(false);
+        }
+        let v = if init { self.pop()? } else { self.single()? };
+        let k = self.pop()?;
         table.write(k, v, fuel)?;
         if !init {
             self.stack.pop();
         }
-        Ok(())
+        Ok(true)
     }
     #[inline]
     fn fast_index(
@@ -397,9 +416,14 @@ impl Frame {
     #[inline(always)]
     fn mark_local(&mut self, depth: usize, objects: &mut [Object], fuel: &mut usize) -> Answer<()> {
         self.mark()?;
-        let v = local_at(objects, self, depth)?;
-        charge(fuel, 1 + v.bytes_len() / 16)?;
-        let v = v.clone();
+        let v = local_at(objects, self, depth)?.clone();
+        // ord borrows its first argument and pays for the bytes it returns.
+        // Charging for the whole string here makes a linear scan quadratic.
+        let cost = match self.stack.last() {
+            Some(Value::Native(name)) if name.as_str() == "ord" => 0,
+            _ => v.bytes_len() / 16,
+        };
+        charge(fuel, 1 + cost)?;
         self.stack.push(v);
         Ok(())
     }
@@ -755,6 +779,24 @@ impl Frame {
         handles: &mut Handles,
     ) -> Answer<usize> {
         let (a, b) = operands;
+        // A unique accumulator can grow in place. Its cached comparison
+        // prefix is stable once the first eight bytes have been written.
+        if self.stack.len() <= 65534
+            && self.marks.len() < 256
+            && let [_, _, Op::Binary(_, op), Op::StoreLocal(_), ..] = tail
+            && op == ".."
+            && let Value::Bytes(rhs) = local_at(objects, self, b)?.clone()
+            && let Value::Bytes(lhs) = local_at(objects, self, a)?
+            && lhs.len() >= 8
+            && let Some(bytes) = std::rc::Rc::get_mut(lhs)
+        {
+            let len = bytes.len() + rhs.len();
+            super::strings::check_size(len)?;
+            // Vec growth is amortized over the appended bytes, not the prefix.
+            charge(fuel, 4 + rhs.len() / 8)?;
+            bytes.data.extend_from_slice(&rhs);
+            return Ok(4);
+        }
         if self.stack.len() <= 65534
             && self.marks.len() < 256
             && let Value::Num(rhs) = *local_at(objects, self, b)?
@@ -972,10 +1014,7 @@ impl Frame {
                     }
                 }
                 Op::Append(start) => self.append(*start, objects, fuel)?,
-                Op::Field => self.write_field(objects, fuel, true)?,
-                Op::Assign(targets) if matches!(targets.as_slice(), [None]) => {
-                    self.write_field(objects, fuel, false)?
-                }
+                Op::Field | Op::Assign(_) if self.write_field(op, objects, fuel)? => (),
                 Op::ReadTarget | Op::ReadField(..) | Op::LocalIndex | Op::Index(None) => {
                     if !self.fast_index(op, objects, fuel, &mut pc)? {
                         break op;
