@@ -561,6 +561,28 @@ fn desktop_noise_drop_crosses_both_low_pitch_thresholds() {
 }
 
 #[test]
+fn desktop_finished_noise_effect_resumes_after_the_release() {
+    // Unlike a rest inside a sound, ending the effect commits the outgoing
+    // walk. Retrigger on update 7, after the first paced callback.
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[140, 9]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 0, 0]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    let mut pcm = [[0; 2]; 2196];
+    for _ in 0..2 {
+        audio.call(&ram, "sfx", &[0, ONE]);
+        audio.render_into(&ram, &mut pcm);
+    }
+    assert_eq!(
+        [0, 1, 2, 3, 4, 10, 20, 50, 64, 120, 182, 184].map(|i| pcm[i][0]),
+        [
+            0, -52, -105, -154, -206, -759, -1800, -4500, -5040, -300, -7560, -4843
+        ]
+    );
+}
+
+#[test]
 fn desktop_noise_keeps_the_half_rate_clock_across_a_rest() {
     // One 183-sample tick leaves the next noise attack on the held half.
     let mut ram = square();

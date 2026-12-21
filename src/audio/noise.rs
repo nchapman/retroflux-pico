@@ -94,9 +94,9 @@ impl Buffer {
             .extend((0..183).map(|_| self.walk.sample(stream, voice)));
     }
 
-    pub fn boundary(&mut self, stream: &mut Stream, old: &Voice, next: &Voice) {
-        // The outgoing copy consumes stream draws, but a later attack
-        // resumes the main walk's level, not the end of the release.
+    pub fn boundary(&mut self, stream: &mut Stream, old: &Voice, next: &Voice, finished: bool) {
+        // A rest preserves the main walk. At the end of the sound the
+        // release owns the oscillator, just as it owns the final pitch phase.
         let mut tail = self.walk;
         if next.console_noise {
             self.fill(stream, next);
@@ -108,6 +108,9 @@ impl Buffer {
             // Keep the raw release for the channel's normal crossfade.
             self.samples
                 .extend((0..64).map(|_| tail.sample(stream, old)));
+            if finished {
+                self.walk = tail;
+            }
         }
     }
 

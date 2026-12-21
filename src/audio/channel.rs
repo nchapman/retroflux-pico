@@ -309,6 +309,8 @@ impl Cursor {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct PendingNoise {
     following: Voice,
+    #[serde(default)]
+    finished: bool,
     gain: f32,
     forced: [bool; 4],
     distort: u8,
@@ -494,13 +496,15 @@ impl Channel {
             if self.delay.is_some() && self.fade <= 0.0 {
                 self.pending_noise = Some(PendingNoise {
                     following,
+                    finished: self.main.id.is_none(),
                     gain,
                     forced: control.forced,
                     distort: control.distort,
                 });
                 return 0.0;
             }
-            self.noise_buffer.boundary(&mut noise.1, voice, &following);
+            self.noise_buffer
+                .boundary(&mut noise.1, voice, &following, self.main.id.is_none());
         }
         self.noise_buffer.output(voice.music, gain)
     }
@@ -514,8 +518,12 @@ impl Channel {
         paused: bool,
     ) -> i32 {
         if let Some(pending) = self.pending_noise.take() {
-            self.noise_buffer
-                .boundary(&mut noise.1, &self.voice, &pending.following);
+            self.noise_buffer.boundary(
+                &mut noise.1,
+                &self.voice,
+                &pending.following,
+                pending.finished,
+            );
             let signal = self.noise_buffer.output(self.voice.music, pending.gain);
             let filtered = self.effects.process(signal, pending.forced.map(f32::from));
             self.delay = Some(if pending.distort == 0 {
