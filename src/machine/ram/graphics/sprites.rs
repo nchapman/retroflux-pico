@@ -48,10 +48,10 @@ impl Ram {
         let args = Args(&[a, b]);
         let n = match name {
             "mget" => self
-                .cell(args.convert(0), args.convert(1))
+                .cell(args.int(0), args.int(1))
                 .map_or(0, |addr| self.0[addr]),
             "sget" => self
-                .nibble(self.sheet(), args.convert(0) & 255, args.convert(1) & 255)
+                .nibble(self.sheet(), args.int(0) & 255, args.int(1) & 255)
                 .unwrap_or(0),
             "pget" => {
                 let [cx, cy] = self.camera_xy();
@@ -83,7 +83,7 @@ impl Ram {
 
 impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     pub(super) fn sprites(&mut self, name: &str, a: &Args<'_>) -> Vec<i32> {
-        let (x, y) = (a.convert(0), a.convert(1));
+        let (x, y) = (a.int(0), a.int(1));
         let argc = a.0.len();
         match name {
             "fget" | "fset" => {
@@ -119,7 +119,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                     let shift = (x & 1) * 4;
                     self.write(
                         addr,
-                        (self.ram.0[addr] & !(15 << shift)) | ((a.convert(2) as u8 & 15) << shift),
+                        (self.ram.0[addr] & !(15 << shift)) | ((a.byte(2) & 15) << shift),
                     );
                 }
             }
@@ -129,7 +129,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                     return one(cell.map_or(0, |addr| self.ram.0[addr]));
                 }
                 if let Some(addr) = cell {
-                    self.write(addr, a.convert(2) as u8);
+                    self.write(addr, a.byte(2));
                 }
             }
             "map" | "mapdraw" => self.draw_map(a),
@@ -138,29 +138,20 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 let (w, h) = (size(3), size(4));
                 if w > 0 && h > 0 {
                     let src = [x % 16 * 8, x / 16 * 8, w, h];
-                    if a.flag(5) && !crate::machine::PICO8 {
-                        self.flipped_spr(src, [y, a.convert(2)], a.flag(6));
-                    } else {
-                        self.blit(
-                            &self.ram.blit_state(),
-                            src,
-                            [y, a.convert(2), w, h],
-                            [a.flag(5), a.flag(6)],
-                        );
-                    }
+                    self.blit(
+                        &self.ram.blit_state(),
+                        src,
+                        [y, a.int(2), w, h],
+                        [a.flag(5), a.flag(6)],
+                    );
                 }
             }
             "sspr" if argc >= 6 => {
-                let (w, h) = (a.convert(2), a.convert(3));
+                let (w, h) = (a.int(2), a.int(3));
                 self.blit(
                     &self.ram.blit_state(),
                     [x, y, w, h],
-                    [
-                        a.convert(4),
-                        a.convert(5),
-                        a.convert_or(6, w),
-                        a.convert_or(7, h),
-                    ],
+                    [a.int(4), a.int(5), a.or(6, w), a.or(7, h)],
                     [a.flag(8), a.flag(9)],
                 );
             }
@@ -174,13 +165,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         let [cx, cy] = state.camera;
         let [l, t, r, b] = state.clip;
         let [w, h] = self.ram.map_size();
-        let (mx, my) = (a.convert(0), a.convert(1));
-        let (sx, sy) = (a.convert(2), a.convert(3));
-        let layer = a.convert(6) as u8;
+        let (mx, my) = (a.int(0), a.int(1));
+        let (sx, sy) = (a.int(2), a.int(3));
+        let layer = a.byte(6);
         // Restrict to intersecting tiles before iterating even if the caller
         // asks for a 32767 x 32767 tile map.
-        let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.convert_or(4, w));
-        let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.convert_or(5, h));
+        let cols = ((l + cx - sx) >> 3).max(0)..((r + cx - sx + 7) >> 3).min(a.or(4, w));
+        let rows = ((t + cy - sy) >> 3).max(0)..((b + cy - sy + 7) >> 3).min(a.or(5, h));
         let cols = cols.start.max(-mx)..cols.end.min(w - mx);
         let rows = rows.start.max(-my)..rows.end.min(h - my);
         for j in rows {
@@ -203,39 +194,6 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
     }
 
-    // FAKE-08's copySpriteToScreen reverses packed pairs, not individual
-    // pixels. spr starts on a byte boundary even after a flipped left clip.
-    fn flipped_spr(&mut self, src: [i32; 4], dst: [i32; 2], flip_y: bool) {
-        let [sx, sy, w, h] = src;
-        let state = self.ram.blit_state();
-        let [cx, cy] = state.camera;
-        let [l, t, r, b] = state.clip;
-        let (dx, dy) = (dst[0] - cx, dst[1] - cy);
-        let end = r.min(dx + w);
-        let sheet = state.sheet;
-        for y in t.max(dy)..b.min(dy + h) {
-            let v = sy + if flip_y { h - 1 - (y - dy) } else { y - dy };
-            if !(0..128).contains(&v) {
-                continue;
-            }
-            let mut x = l.max(dx);
-            while x < end {
-                let u = sx + w - 1 - (x - dx);
-                if !(0..128).contains(&u) {
-                    x += 1;
-                    continue;
-                }
-                let pair = self.ram.0[sheet + (v * 64 + u / 2) as usize];
-                // An odd final pair still writes its low nibble past the clip.
-                self.sprite_pixel(&state, x + 1, y, pair & 15);
-                if x + 1 < end {
-                    self.sprite_pixel(&state, x, y, pair >> 4);
-                }
-                x += 2;
-            }
-        }
-    }
-
     fn blit(&mut self, state: &BlitState, src: [i32; 4], dst: [i32; 4], flip: [bool; 2]) {
         let [cx, cy] = state.camera;
         let [l, t, r, b] = state.clip;
@@ -253,11 +211,9 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if left >= right || top >= bottom {
             return;
         }
-        if crate::machine::PICO8 {
-            self.cycles = self
-                .cycles
-                .saturating_add((2 * (right - left) * (bottom - top)) as u32);
-        }
+        self.cycles = self
+            .cycles
+            .saturating_add((2 * (right - left) * (bottom - top)) as u32);
         let sheet = state.sheet;
         let screen = state.screen;
         // A packed read must not hide a write to the next source pixel.
@@ -332,7 +288,6 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
 
     // Unlike pen primitives, sprites observe transparency and ignore fillp.
     fn sprite_pixel(&mut self, state: &BlitState, x: i32, y: i32, color: u8) {
-        // COMBINED_IDX uses OR, which matters for a trailing write at x=128.
         let addr = state.screen + ((y << 6) | (x >> 1)) as usize;
         let shift = (x & 1) * 4;
         self.sprite_nibble(state, addr, shift, color);
@@ -359,16 +314,8 @@ fn sampler(origin: i32, extent: i32, dest: i32, flip: bool) -> impl Fn(i32) -> i
     move |n| {
         // 0.2.7 samples the center of the destination pixel, using the
         // same truncated stride for the half-step and the full steps.
-        if crate::machine::PICO8 {
-            let sample = ((i64::from(n) * stride + stride / 2) >> 16) as i32;
-            return origin + if reverse { extent - 1 - sample } else { sample };
-        }
-        let pos = if reverse {
-            size - i64::from(n + 1) * stride
-        } else {
-            i64::from(n) * stride
-        };
-        origin + (pos >> 16) as i32
+        let sample = ((i64::from(n) * stride + stride / 2) >> 16) as i32;
+        origin + if reverse { extent - 1 - sample } else { sample }
     }
 }
 

@@ -10,7 +10,6 @@ fn load(source: &[u8]) -> TestHost<Core> {
 
 const DRAW: &[u8] = b"function _init() cls(8) end function _draw() pset(1,0,7) end";
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_zero_range_preserves_the_first_seeded_draw() {
     let mut host = load(b"srand(1) if rnd(0)==0 and rnd(8)==0x0007.14b7 then cls(8) end");
@@ -21,7 +20,6 @@ fn official_zero_range_preserves_the_first_seeded_draw() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_clock_distinguishes_startup_and_both_callback_rates() {
     for (callback, first, second) in [
@@ -41,7 +39,6 @@ fn official_clock_distinguishes_startup_and_both_callback_rates() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn random_seeds_ignore_the_sign_bit_before_zero_substitution() {
     let mut host=load(b"srand(-101) a=rnd() srand(-0.5) b=rnd() srand(0x8000) if a==0x0.7416 and b==0x0.8358 and rnd()==0x0.8474 then cls(8) end");
@@ -52,7 +49,6 @@ fn random_seeds_ignore_the_sign_bit_before_zero_substitution() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn table_random_uses_eight_fractional_bits() {
     let mut host=load(b"srand(1) local a={1,2,3,4,5,6,7,8,9,10,11,12,13} if rnd(a)==4 and rnd(a)==8 and rnd(a)==2 then cls(8) end");
@@ -63,7 +59,6 @@ fn table_random_uses_eight_fractional_bits() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn startup_work_advances_the_clock_in_thirtieths() {
     for (callback, ticks, time) in [("_update60", 2, "0x0.1555"), ("_update", 3, "0x0.1999")] {
@@ -277,17 +272,12 @@ fn closure_mutation_survives_yield_and_restore() {
 }
 
 #[test]
-fn negative_subpixel_writes_truncate_only_on_fake08_and_pget_always_floors() {
+fn pset_and_pget_floor_negative_subpixel_coordinates() {
     let mut host = load(b"pset(-0.72,62,7) if pget(-0.72,62)==0 then pset(1,62,8) end");
     host.run_frames(2).unwrap();
     let offset = 62 * 128 * 2;
     let data = &host.video.last_frame().unwrap().data;
-    let first = if cfg!(feature = "pico8-027") {
-        0
-    } else {
-        0xff9d_u16
-    };
-    assert_eq!(&data[offset..offset + 2], &first.to_ne_bytes());
+    assert_eq!(&data[offset..offset + 2], &0_u16.to_ne_bytes());
     assert_eq!(&data[offset + 2..offset + 4], &0xf809_u16.to_ne_bytes());
 }
 
@@ -373,21 +363,9 @@ fn temporary_table_result_does_not_inherit_sandbox_fields() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn missing_local_table_fields_do_not_resolve_global_bindings() {
     let mut host=load(b"ink=8 local t={} local key='ink' if t.ink==nil and t[key]==nil and t.cls==nil then cls(8) end");
-    host.run_frames(2).unwrap();
-    assert_eq!(
-        &host.video.last_frame().unwrap().data[..2],
-        &0xf809_u16.to_ne_bytes()
-    );
-}
-
-#[cfg(not(feature = "pico8-027"))]
-#[test]
-fn missing_fields_fall_back_to_cart_sandbox_except_for_rawget() {
-    let mut host = load(b"ink=8 local t={} if rawget(t,'ink')==nil then t.cls(t.ink) end");
     host.run_frames(2).unwrap();
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
@@ -414,7 +392,6 @@ fn queued_cart_waits_for_action_release_before_forwarding_input() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn button_edges_and_repeat_follow_callback_rate_not_draw_polls() {
     for (callback, stride) in [("_update60", 1), ("_update", 2)] {
@@ -445,7 +422,6 @@ fn button_edges_and_repeat_follow_callback_rate_not_draw_polls() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn explicit_draw_flip_does_not_age_a_button_twice_in_one_step() {
     for (callback, stride) in [("_update60", 1), ("_update", 2)] {
@@ -474,7 +450,6 @@ fn explicit_draw_flip_does_not_age_a_button_twice_in_one_step() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn first_draw_shares_the_initial_thirtieth_with_boot_work() {
     for (sprites, skips) in [(0, false), (4, true), (9, false)] {
@@ -493,7 +468,6 @@ fn first_draw_shares_the_initial_thirtieth_with_boot_work() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn explicit_flip_moves_the_overrun_check_to_the_first_flip() {
     // At 60 Hz 84 clears cost ~1.23 frames. Only work before the
@@ -524,7 +498,6 @@ fn explicit_flip_moves_the_overrun_check_to_the_first_flip() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn print_work_depends_on_glyph_scale_and_visibility() {
     // Official -x stat(1): ~0.40 ordinary, ~1.16 scaled, ~0.17 offscreen.
@@ -544,7 +517,6 @@ fn print_work_depends_on_glyph_scale_and_visibility() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn over_budget_draw_doubles_updates_for_two_presentations() {
     // 0.2.7 -x: five full-screen sprites cost ~1.17 frames at 60 Hz.
@@ -574,27 +546,12 @@ fn over_budget_draw_doubles_updates_for_two_presentations() {
 }
 
 #[test]
-fn initial_direction_edge_depends_on_guest_sampling_profile() {
+fn first_update60_sees_initial_direction_edge() {
     let mut host =
         load(b"function _update60() if btnp(0) then cls(8) elseif btn(0) then cls(1) end end");
     for _ in 0..2 {
         host.input.push([((0, BUTTONS[0]), 1)].into());
     }
-    host.run_frames(2).unwrap();
-    let expected: u16 = if cfg!(feature = "pico8-027") {
-        0xf809
-    } else {
-        0x194a
-    };
-    assert_eq!(
-        &host.video.last_frame().unwrap().data[..2],
-        &expected.to_ne_bytes()
-    );
-}
-
-#[test]
-fn button_and_fill_glyphs_are_sandbox_constants() {
-    let mut host = load(b"if \x83==3 and \x97==5 and \x81==0x5a5a.8 then cls(8) end");
     host.run_frames(2).unwrap();
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
@@ -602,19 +559,10 @@ fn button_and_fill_glyphs_are_sandbox_constants() {
     );
 }
 
-#[cfg(not(feature = "pico8-027"))]
 #[test]
-fn draw_flip_samples_buttons_again_for_repeat() {
-    let mut host = load(b"function _update() if btnp(1) then cls(8) end end function _draw() end");
-    for _ in 0..17 {
-        host.input.push([((0, BUTTONS[1]), 1)].into());
-    }
-    host.run_frames(16).unwrap();
-    assert_eq!(
-        &host.video.last_frame().unwrap().data[..2],
-        &0x21_u16.to_ne_bytes()
-    );
-    host.run_frames(1).unwrap();
+fn button_and_fill_glyphs_are_sandbox_constants() {
+    let mut host = load(b"if \x83==3 and \x97==5 and \x81==0x5a5a.8 then cls(8) end");
+    host.run_frames(2).unwrap();
     assert_eq!(
         &host.video.last_frame().unwrap().data[..2],
         &0xf809_u16.to_ne_bytes()

@@ -2,22 +2,9 @@
 
 Use [observations of official PICO-8](docs/official-capture.md) to decide
 correctness. Never inspect the app's internals. This Rust port originated
-from open-source emulators; the source map records provenance, not normative
-behavior. When implementations disagree, reproduce the official result.
-See [acceptance](ROADMAP.md).
-
-## Source map
-
-- [FAKE-08 814991a](https://github.com/jtothebell/fake-08/tree/814991a2571ad3970e386cef48f3b148aa1c27b9):
-  follow `platform/libretro/libretro.cpp` from `retro_load_game` to `retro_run`,
-  then `source/cart.cpp`, `vm.cpp`, `p8GlobalLuaFunctions.h` and `picoluaapi.cpp`.
-- [z8lua e692857](https://github.com/jtothebell/z8lua/tree/e6928578d46b61fd5ea30cfcf547e855a30a0553):
-  FAKE-08's pinned language runtime. Read `fix32.h`, lexer, parser, VM and
-  registered libraries. Stock Lua with floating-point numbers is not equivalent.
-- [Upstream notices](https://github.com/jtothebell/fake-08/blob/814991a2571ad3970e386cef48f3b148aa1c27b9/LICENSE.MD):
-  FAKE-08 is MIT, with separate component terms, including attribution for
-  drawing routines. Track provenance and licensing per component. Do not copy
-  reference code, fonts, built-in carts or game assets into this repository.
+from [FAKE-08 and z8lua](NOTICE-FAKE-08). Retain attribution and component
+licenses. Do not copy code, fonts, built-in carts or game assets into the
+repository. See [acceptance](ROADMAP.md).
 
 ## Architecture
 
@@ -38,19 +25,20 @@ process-global machine, ambient file access or wall-clock driven frame loop.
   Make suspended execution serializable by design; do not leave continuations
   on the native stack between frontend calls. Restrict guest capabilities to
   the console API. Bound untrusted decoding, recursion and runaway execution.
-- **Memory.** Follow `PicoRam.h`: one authoritative 64 KiB address space with
+- **Memory.** Use one authoritative 64 KiB address space with
   explicit endian and nibble accessors. Sprite/map overlap, framebuffer,
   palette, draw state, sound data and `peek`/`poke` must agree immediately.
   A typed view must never become a divergent shadow copy. Test aliasing and
   overlapping copies through both the API and direct memory operations.
-- **Graphics.** Follow `graphics.cpp` and `printHelper.cpp`. Render indexed
+- **Graphics.** Render indexed
   pixels with clipping, camera, fill patterns and draw palette. Apply the
   screen palette and output mode at presentation. A late palette write can
   change visible colors without changing framebuffer bytes.
 - **Scheduling.** Separate host calls, guest updates, input sampling, drawing
-  and audio drain. Measure callback cadence at both 30 and 60 Hz. Test taps and held-button repeat across skipped updates.
+  and audio drain. Measure callback cadence at both 30 and 60 Hz.
+  Test taps and held-button repeat across skipped updates.
   Keep the phase in state. Never turn a repeated image into a second update.
-- **Audio.** Follow `Audio.cpp`, `synth.cpp` and `filter.cpp`. Keep voice,
+- **Audio.** Keep voice,
   sequencer, oscillator, noise and filter history per machine. Check exact PCM at 22,050 Hz
   with a declared callback clock. Distinguish host buffer delivery from
   audible differences and measure command timing with original probes.
@@ -59,7 +47,7 @@ process-global machine, ambient file access or wall-clock driven frame loop.
 
 Use the same declared initial seed on both sides of controlled replays.
 The existing wrapper calls `srand(1)` before the cart runs. Preserve
-explicit guest `srand()` semantics. Calendar reads and `synth.cpp` noise
+explicit guest `srand()` semantics. Calendar reads and audio noise
 are separate dependencies; do not reset them with the guest RNG. Never hide
 randomness with a game-specific seed or silently patch a reference build.
 

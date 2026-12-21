@@ -1,0 +1,102 @@
+{
+  "pico-frogger": {
+    "cart": "Pico Frogger.p8.png",
+    "checksum": "3be48783a373be9ebe3e3e0995d01996fbb885e31328e14a581a7300e63d7e70"
+  },
+  "celeste-classic-2": {
+    "cart": "Celeste Classic 2.p8.png",
+    "checksum": "6b7083904977ded04311b6558cd4138fa735c5ca920a19f7fcebf682c3a38043"
+  },
+  "frog-king": {
+    "cart": "Frog King.p8.png",
+    "checksum": "f005f1b3049e1f1dcd8322d513155c7510c1fafbb1e3890b39649c2729385d6e"
+  },
+  "dusk-child": {
+    "cart": "Dusk Child.p8.png",
+    "checksum": "d0ed77ca91aca0103d58ff522db0099f3e86470948555a38a18dae9da1741f1e"
+  },
+  "scuffed-meat-boy": {
+    "cart": "Scuffed Meat Boy.p8.png",
+    "checksum": "a1543177c179a74a9c714e475fa4fc8114aed64fac3a8b95392420326f401d18"
+  },
+  "to-a-starling": {
+    "cart": "To a Starling.p8.png",
+    "checksum": "adba74f7da79b76c3f52932e47a5a99e4fa93aeabe6990b5541fbedc31351b87"
+  },
+  "nanoman": {
+    "cart": "Nanoman.p8.png",
+    "checksum": "6fe4314b17bdf3e88af1bd1849ece3cbe28cabcbaa89087727442300967b1e17"
+  },
+  "islander": {
+    "cart": "Islander.p8.png",
+    "checksum": "42e5aac9078f60455a9045a84e0f187b956a64a7f71d519a04b927eccece593a"
+  },
+  "birds-with-guns": {
+    "cart": "Birds With Guns.p8.png",
+    "checksum": "6a982c1fa817fa6abec0edbb92be00d9caba6049509623437fc0f7742e29af86"
+  },
+  "astro": {
+    "cart": "Astro.p8.png",
+    "checksum": "0224ba9696b270f70e1f178e9479053cbc1bbd6b9848f4e2eb8bd0d06d4d341c"
+  },
+  "hyperspace": {
+    "cart": "Hyperspace.p8.png",
+    "checksum": "99a514dfcefa09351dcb5366c3119f266c82de17bf11760929c1a9945a6ecda0"
+  },
+  "pico-fox": {
+    "cart": "Pico Fox.p8.png",
+    "checksum": "0320c061ebf9e19d0a7997f7e92780a615fda0d5cab5d17cf2453b4aaa6ab101"
+  },
+  "solar-blaster": {
+    "cart": "Solar Blaster.p8.png",
+    "checksum": "8445df69090e238280910b4b28db062b99dbd8fde3a6a24d9c63b01594f1a898"
+  },
+  "pat-shooter": {
+    "cart": "PAT Shooter.p8.png",
+    "checksum": "6cf6f8aaf024ebdbef78274ea14952dd6a5e8118d671d38283fe891abf797f33"
+  },
+  "omega-enforcer-x": {
+    "cart": "Omega Enforcer X.p8.png",
+    "checksum": "31e7e5ed9ce8b5e7347640c9b057c7d4ebaa82c8df6c920cc4d86c09af10dee6"
+  },
+  "rambo-prison-break": {
+    "cart": "Rambo - Prison Break.p8.png",
+    "checksum": "8f076907d4375c619c46ec82465771f9175e289e2ef458de0f94427067fe7b24"
+  },
+  "the-green-legion": {
+    "cart": "The Green Legion.p8.png",
+    "checksum": "9fb0805d1665a402731cdad20dcaed6fcc49651332e9efc47d2f9bc3588bde29"
+  },
+  "pico-tetris": {
+    "cart": "Pico Tetris.p8.png",
+    "checksum": "e66094c14580e35fa7af7ac8b9c2b5198540eff3643a941279cfc839b358d1e6"
+  },
+  "just-one-boss": {
+    "cart": "Just One Boss.p8.png",
+    "checksum": "77a184071bf21b21d6a087d6d5ca60a4d37c9218270ec7d9746489039a0aaab1"
+  },
+  "pullfrog": {
+    "cart": "Pullfrog.p8.png",
+    "checksum": "e6fe911cdc3b87a90dc6a71bea75c044ff553a0e4b299ece0eccafccde44f024"
+  },
+  "desert-drift": {
+    "cart": "Desert Drift.p8.png",
+    "checksum": "7021a442411fadf01ef7eabec20281f5d27132e1addff7b632c8093c46bc0c24"
+  },
+  "brutal-pico-race": {
+    "cart": "Brutal Pico Race.p8.png",
+    "checksum": "d64d5c601ea9821c3f4ca3cf72b5e2b9bc9166e60fdc7e1f5880e4f59289e1b7"
+  },
+  "pico-tennis": {
+    "cart": "Pico Tennis.p8.png",
+    "checksum": "0aac027ebae760ae69652c1ad78c04f1a0700fbd70ba137e18ebf9df41724962"
+  },
+  "tetyis": {
+    "cart": "Tetyis.p8.png",
+    "checksum": "c04688c66d822756cadb3c95cd779d2adab3202a3972a3c4fa185b6709ba82bf"
+  },
+  "matchy-matchy": {
+    "cart": "Matchy Matchy.p8.png",
+    "checksum": "fb6f6522c9553addaca8e321eda5f1a91d3511923acf17ad3485f51cc4395f84"
+  }
+}

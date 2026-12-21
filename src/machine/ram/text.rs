@@ -1,4 +1,4 @@
-//! Text API semantics: FAKE-08 814991a, printHelper.cpp, picoluaapi.cpp
+//! Text API derived from FAKE-08 814991a, printHelper.cpp, picoluaapi.cpp
 //! and graphics.cpp (jtothebell and contributors, MIT; see NOTICE-FAKE-08).
 //! The built-in lettering is original; guest bitmaps are read live from RAM.
 use super::Bus;
@@ -128,14 +128,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if implicit {
             self.scroll_text(121);
         }
-        // FAKE-08 converts implicitly through double. PICO-8 takes the high word.
-        let integer = |v: i32| {
-            if crate::machine::PICO8 {
-                v >> 16
-            } else {
-                v / 65536
-            }
-        };
+        let integer = |v: i32| v >> 16;
         let (x, y) = if implicit {
             (self.ram.0[X].into(), self.ram.0[Y].into())
         } else {
@@ -234,7 +227,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             }
             6 => self.text_command(p, input)?,
             7 => {
-                // Audio strings are consumed without playback in FAKE-08.
+                // Consume audio strings without playback.
                 while input.byte()? != b' ' {}
             }
             8 => p.x -= p.width,

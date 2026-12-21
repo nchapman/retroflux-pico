@@ -3,11 +3,9 @@ use super::SIZE;
 mod graphics;
 mod text;
 
-const BLACK: u32 = if super::PICO8 { 0 } else { 0x020408 };
-
 // hostVmShared.h standard and alternate palettes, converted at presentation.
 const COLORS: [u32; 32] = [
-    BLACK, 0x1d2b53, 0x7e2553, 0x008751, 0xab5236, 0x5f574f, 0xc2c3c7, 0xfff1e8, 0xff004d,
+    0x000000, 0x1d2b53, 0x7e2553, 0x008751, 0xab5236, 0x5f574f, 0xc2c3c7, 0xfff1e8, 0xff004d,
     0xffa300, 0xffec27, 0x00e436, 0x29adff, 0x83769c, 0xff77a8, 0xffccaa, 0x291814, 0x111d35,
     0x422136, 0x125359, 0x742f29, 0x49333b, 0xa28879, 0xf3ef7d, 0xbe1250, 0xff6c24, 0xa8e72e,
     0x00b543, 0x065ab5, 0x754665, 0xff6e59, 0xff9d81,
@@ -28,7 +26,7 @@ impl Ram {
         data[0x5f25] = 6;
         data[0x5f54..=0x5f57].copy_from_slice(&[0, 0x60, 0x20, 128]);
         data[0x5f5e] = 255;
-        // Seed1 reference: vm.cpp api_srand with the raw bits of fix32(1).
+        // Match the capture wrapper’s initial srand(1) in 16.16 format.
         let mut a = 0x10000_u32;
         let mut b = a ^ 0xbead29ba;
         for _ in 0..32 {

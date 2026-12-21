@@ -71,7 +71,7 @@ pub(super) enum Op {
     StoreMany(Vec<Destination>),
     Index(Option<String>),
     LocalIndex,
-    ReadField(Global, bool),
+    ReadField(Global),
     ReadTarget,
     Method(String),
     New,
@@ -253,17 +253,14 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
                 }
             }
             Op::Index(name) => {
-                let fallback = name.as_ref().is_some_and(|n| offset(n).is_some());
+                let local = name.as_ref().is_some_and(|n| offset(n).is_some());
                 if let Op::Push(Value::Bytes(key)) = &f.ops[pc - 1] {
-                    f.ops[pc - 1] = Op::ReadField(
-                        Global {
-                            key: Value::Bytes(key.clone()),
-                            slot: Cell::new(usize::MAX),
-                        },
-                        fallback,
-                    );
+                    f.ops[pc - 1] = Op::ReadField(Global {
+                        key: Value::Bytes(key.clone()),
+                        slot: Cell::new(usize::MAX),
+                    });
                 }
-                f.ops[pc] = if fallback {
+                f.ops[pc] = if local {
                     Op::LocalIndex
                 } else {
                     Op::Index(None)
@@ -396,7 +393,7 @@ impl Compiler<'_> {
         }
         self.patch(skip);
     }
-    // FAKE-08's cart glue yields before a 30 Hz update and after each draw.
+    // Yield before a 30 Hz update and after each draw opportunity.
     fn callbacks(&mut self) {
         self.callback("_init");
         let start = self.ops.len();
@@ -410,11 +407,9 @@ impl Compiler<'_> {
         self.emit(Op::Sample(Poll::Update30));
         self.callback("_update");
         self.patch(draw);
-        let gate = cfg!(feature = "pico8-027").then(|| self.emit(Op::DrawGate(0)));
+        let gate = self.emit(Op::DrawGate(0));
         self.callback("_draw");
-        if let Some(at) = gate {
-            self.patch(at);
-        }
+        self.patch(gate);
         self.emit(Op::Yield);
         self.emit(Op::Jump(start, 0));
     }
@@ -602,8 +597,7 @@ impl Compiler<'_> {
             Expr::Index(t, k) => {
                 self.expr(t)?;
                 self.expr(k)?;
-                // z8lua reuses a temporary table register for the result.
-                // A named local can stay live for the post-read sandbox check.
+                // Keep the receiver name for local-index specialization.
                 Op::Index(match &**t {
                     Expr::Var(name) => Some(name.clone()),
                     _ => None,

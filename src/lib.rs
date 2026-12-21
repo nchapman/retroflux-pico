@@ -1,4 +1,4 @@
-//! Native SDK adapter for the FAKE-08 cartridge machine.
+//! Native SDK adapter for the PICO-8 cartridge machine.
 #![forbid(unsafe_code)]
 
 mod audio;
@@ -49,16 +49,11 @@ impl Core {
         if self.0.step(buttons, store, &mut storage)? {
             frame.copy_save_ram_from(&storage)?;
         }
-        #[cfg(feature = "pico8-027")]
-        let audio = if self.0.paced {
+        if self.0.paced {
             if let Some(buffer) = self.0.paced_audio() {
                 frame.write_audio_pairs(&buffer)?;
             }
-            false
-        } else {
-            audio
-        };
-        if audio {
+        } else if audio {
             frame.write_audio_pairs(&self.0.audio())?;
         }
         frame.present(Pixels::Rgb565(&self.0.pixels()));
@@ -67,16 +62,13 @@ impl Core {
 }
 
 impl Emulator for Core {
-    #[cfg(feature = "pico8-027")]
     const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[retroflux_sdk::CoreOption {
         key: "pico_audio_clock",
         description: "Audio callback clock",
         default: "standard",
         values: &["standard", "paced"],
     }];
-    #[cfg(feature = "pico8-027")]
     const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["pico_audio_clock"];
-    #[cfg(feature = "pico8-027")]
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         self.0.paced = match (key, value) {
             ("pico_audio_clock", "standard") => false,

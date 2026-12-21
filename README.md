@@ -15,6 +15,13 @@ cartridge; `menuitem` and `serial` are no-ops. The default font differs from
 the reference. Gameplay, video and audio parity remain to be verified against
 the [acceptance contract](ROADMAP.md).
 
+## Upgrading
+
+Remove `--features pico8-027` from old commands. There is now only one
+behavior, including with `--no-default-features`. Existing P8T2 checkpoints
+still work; states from the retired compatibility build are incompatible.
+Start a fresh session rather than loading those states.
+
 ## Build and test
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
@@ -28,7 +35,8 @@ mise run check
 mise run build:export
 ```
 
-Run `mise run lab -- suite list` to locate frozen gameplay inputs. The first Lab run
+The [gameplay inputs](suites/gameplay/README.md) use Retroflux Lab to
+read recordings. The first Lab run
 builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
@@ -48,15 +56,12 @@ embeds the font. Keep the file, path and resulting artifacts private. Unset
 `mise run build:export` builds the locked release workspace. The core requires
 cartridge content; `libretro/core-info.toml` still has starter declarations.
 See [quality checks](docs/quality.md) for the opt-in SDK/export comparison.
-`mise run doctor:public` checks public suite plans and pins without local
-files. Neither CI nor `check` proves parity.
+Neither CI nor `check` proves parity.
 
 Follow [official capture](docs/official-capture.md) to install the private
 macOS prerequisites. Run `mise run doctor`, then `mise run verify` for the
 official baseline: Signal Run, six PCM probes and Pico Frogger audio.
-This is not full 25-game coverage. The SDK and export both default to
-`pico8-027`. Lab's historical compatibility suite supplies frozen inputs,
-not expected results. No FAKE-08 binary is required for correctness checks.
+This is not full 25-game coverage. The SDK and export use the same machine.
 Keep binaries, firmware, content, saves, recordings and credentials private.
 
 `NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.

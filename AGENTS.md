@@ -1,10 +1,8 @@
 # PICO-8
 
 Official PICO-8 0.2.7 is the sole correctness oracle. Use observable behavior
-from a licensed desktop app, not its internals. FAKE-08 is port provenance
-and historical recording metadata, not a target or a required comparison.
-Keep one Rust machine behind the SDK and libretro export. See [PLAN.md](PLAN.md)
-for architecture and [ROADMAP.md](ROADMAP.md) for acceptance scope.
+from a licensed desktop app, not its internals. Keep one Rust machine behind
+the SDK and libretro export. See [PLAN.md](PLAN.md) for architecture and [ROADMAP.md](ROADMAP.md) for acceptance scope.
 
 ## Commands
 
@@ -12,8 +10,8 @@ for architecture and [ROADMAP.md](ROADMAP.md) for acceptance scope.
 - Follow [official capture](docs/official-capture.md) for private setup.
   `mise run doctor` checks the player, font configuration and input pins.
   `mise run verify` runs the measured official baseline, not every game.
-- `mise run lab -- suite list` locates historical frozen inputs. Reuse them;
-  replay needs no AI. Lab's reference output is not correctness evidence.
+- Reuse [frozen gameplay inputs](suites/gameplay/README.md). Lab reads
+  recordings; replay needs no AI.
 
 ## Conventions
 

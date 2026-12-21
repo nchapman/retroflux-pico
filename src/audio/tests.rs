@@ -18,17 +18,6 @@ fn stat(audio: &mut Audio, ram: &[u8], code: i32) -> i32 {
     result / ONE
 }
 
-// Checkpoints from running the tiny RAM inputs below through FAKE-08
-// 814991a's stereo path (Darwin arm64, initial libc rand state).
-fn checkpoints(ram: &[u8]) -> [i16; 8] {
-    let mut audio = Audio::default();
-    assert_eq!(audio.call(ram, "sfx", &[]), Some(vec![0]));
-    let block = audio.render(ram);
-    assert!(block.iter().all(|[left, right]| left == right));
-    [1, 24, 25, 100, 170, 366, 455, 734].map(|i| block[i][0])
-}
-
-#[cfg(feature = "pico8-027")]
 #[test]
 fn desktop_sfx_starts_with_channel_zero_phase_until_used() {
     for (channel, wave, key, expected) in [
@@ -51,7 +40,6 @@ fn desktop_sfx_starts_with_channel_zero_phase_until_used() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn desktop_music_starts_both_channel_zero_oscillators_at_zero() {
     let mut ram = square();
@@ -67,7 +55,6 @@ fn desktop_music_starts_both_channel_zero_oscillators_at_zero() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_completed_sfx_retains_phase_through_idle() {
     let mut ram = square();
@@ -85,7 +72,6 @@ fn official_completed_sfx_retains_phase_through_idle() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_low_header_bit_preserves_unfiltered_instruments() {
     // Two otherwise identical instrument-probe recordings matched in full.
@@ -110,7 +96,6 @@ fn official_low_header_bit_preserves_unfiltered_instruments() {
     assert_eq!(plain.iter().zip(flagged).position(|(&a, b)| a != b), None);
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_plain_notes_match_attack_pitch_and_release() {
     // Fresh channel, key 33, speed 8, three notes then a rest. Samples
@@ -179,7 +164,6 @@ fn official_plain_notes_match_attack_pitch_and_release() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_square_restarts_after_a_rest_at_lower_pitch_or_volume() {
     // Alternate a triangle and square with a one-note rest between them.
@@ -201,7 +185,6 @@ fn official_square_restarts_after_a_rest_at_lower_pitch_or_volume() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_phaser_keeps_secondary_phase_across_rests() {
     for (first, speed, expected) in [
@@ -229,7 +212,6 @@ fn official_phaser_keeps_secondary_phase_across_rests() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_saw_uses_integer_octave_steps() {
     for (key, expected) in [
@@ -252,7 +234,6 @@ fn official_saw_uses_integer_octave_steps() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_music_switches_after_the_last_sample_of_the_pattern() {
     let mut ram = square();
@@ -269,7 +250,6 @@ fn official_music_switches_after_the_last_sample_of_the_pattern() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_effects_use_discrete_ticks_and_crossfade_changes() {
     let mut ram = square();
@@ -331,7 +311,6 @@ fn official_effects_use_discrete_ticks_and_crossfade_changes() {
     }
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn desktop_music_and_sfx_use_separate_peak_limiters() {
     let mut ram = square();
@@ -351,7 +330,6 @@ fn desktop_music_and_sfx_use_separate_peak_limiters() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_loud_mix_limits_channel_pairs_before_summing() {
     // In-phase triangles, key 33, full volume. The pair boundaries matter
@@ -386,23 +364,28 @@ fn official_loud_mix_limits_channel_pairs_before_summing() {
 #[test]
 fn square_wave_attack_detune_and_filter_history() {
     let mut ram = square();
+    let mut audio = Audio::default();
+    assert_eq!(audio.call(&ram, "sfx", &[]), Some(vec![0]));
+    let mut filtered = audio.clone();
+    let block = audio.render(&ram);
+    assert!(block.iter().all(|[left, right]| left == right));
     assert_eq!(
-        checkpoints(&ram),
-        if cfg!(feature = "pico8-027") {
-            [-251, -3149, 3275, -8062, -8062, -8062, -8062, 8062]
-        } else {
-            [24, 579, -603, 2414, 4095, 4095, 4095, -4095]
-        }
+        [1, 24, 25, 100, 170, 366, 455, 734].map(|i| block[i][0]),
+        [-251, -3149, 3275, -8062, -8062, -8062, -8062, 8062]
     );
     ram[SOUND + 64] = 144 + 24 + 16 + 4;
     ram[0x5f43] = 16;
+    // SDK regression samples, not an official accuracy measurement.
+    let processed = filtered.render(&ram);
     assert_eq!(
-        checkpoints(&ram),
-        [21, -473, -429, -780, 1224, 3407, 129, -2238]
+        [0, 63, 127, 182, 183, 365, 511, 733].map(|i| processed[i][0]),
+        [0, 935, -1712, -2625, -2607, 3575, 997, -1711]
     );
+    let mut restored: Audio =
+        serde_json::from_slice(&serde_json::to_vec(&filtered).unwrap()).unwrap();
+    assert_eq!(restored.render(&ram), filtered.render(&ram));
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn official_noise_pitch_impulses_and_tick_crossfades() {
     for (key, expected) in [
@@ -448,7 +431,7 @@ fn official_noise_pitch_impulses_and_tick_crossfades() {
 }
 
 #[test]
-fn custom_noise_clocks_even_at_start_of_fade_in() {
+fn custom_noise_fade_survives_a_split_after_the_first_sample() {
     let mut ram = square();
     ram[SOUND..SOUND + 2].copy_from_slice(&[24 | 64, 0x8e]);
     let child = SOUND + 68;
@@ -456,13 +439,17 @@ fn custom_noise_clocks_even_at_start_of_fade_in() {
     ram[child + 65..child + 68].copy_from_slice(&[2, 0, 1]);
     let mut a = Audio::default();
     a.call(&ram, "sfx", &[]);
-    a.render(&ram);
-    let mut b = a.clone();
-    let next = a.render(&ram);
-    assert_eq!(b.render(&ram), next);
+    // Check the audible result across a split during the initial fade.
+    let mut split = a.clone();
+    let pcm = a.render(&ram);
+    let mut output = [[0; 2]; 735];
+    split.render_into(&ram, &mut output[..1]);
+    split.render_into(&ram, &mut output[1..]);
+    assert_eq!(output, pcm);
+    // SDK regression samples, not an official accuracy measurement.
     assert_eq!(
-        checkpoints(&ram),
-        [0, 33, 32, 347, -2270, 7295, -4361, -3248]
+        [0, 63, 127, 182, 183, 365, 511, 733].map(|i| pcm[i][0]),
+        [0, 16, -1263, -1372, 782, 3587, -1671, -1886]
     );
 }
 
@@ -515,7 +502,6 @@ fn pause_release_half_rate_and_length_use_live_ram() {
     assert_eq!(stat(&mut a, &ram, 20), -1);
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn desktop_fade_quantizes_non_binary_tick_fractions() {
     let mut ram = square();
@@ -531,7 +517,6 @@ fn desktop_fade_quantizes_non_binary_tick_fractions() {
     );
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn stopped_music_cannot_resume_after_an_interrupting_effect() {
     let mut ram = square();
@@ -547,7 +532,6 @@ fn stopped_music_cannot_resume_after_an_interrupting_effect() {
     assert!(block[300..].iter().all(|sample| *sample == [0, 0]));
 }
 
-#[cfg(feature = "pico8-027")]
 #[test]
 fn immediate_music_stop_releases_the_square_voice() {
     let mut ram = square();

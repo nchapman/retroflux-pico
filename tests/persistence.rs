@@ -15,11 +15,7 @@ const CART: &[u8] = br#"
     dset(0,1) flip()
     cls(dget(0)) flip()
 "#;
-const EMPTY: u16 = if cfg!(feature = "pico8-027") {
-    0
-} else {
-    0x0021
-};
+const EMPTY: u16 = 0;
 const FIRST: u16 = 0xf809;
 const SECOND: u16 = 0x194a;
 

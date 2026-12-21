@@ -182,7 +182,7 @@ fn cached_field_arithmetic_observes_rebinding_and_non_numeric_values() {
     // the push to exercise ordinary indexing and compare instruction costs.
     for function in &mut program.0 {
         for op in &mut function.ops {
-            if let Op::ReadField(field, _) = op {
+            if let Op::ReadField(field) = op {
                 *op = Op::Push(field.key.clone());
             }
         }

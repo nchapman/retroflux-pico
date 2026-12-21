@@ -47,8 +47,7 @@ pub(crate) enum Expr {
 type Parsed<T> = Result<T, String>;
 
 pub(crate) fn parse(source: &[u8]) -> Result<Vec<Stmt>, String> {
-    // FAKE-08 passes LuaString.c_str() to Lua. Legacy streams can include
-    // the terminator in the declared size, unlike most PXA streams.
+    // Legacy streams can include the NUL terminator in the declared size.
     let end = source.iter().position(|&b| b == 0).unwrap_or(source.len());
     let tokens = lexer::lex(&source[..end])?;
     let mut parser = Parser {

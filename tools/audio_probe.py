@@ -126,8 +126,8 @@ def main():
             meta.get('wav') != hashlib.sha256(wav.read_bytes()).hexdigest()):
         raise ValueError('probe source or recording changed')
     start, reference = read_wav(wav)
-    raw = subprocess.check_output(['cargo', 'run', '--locked', '--release', '--features',
-                                   'pico8-027', '--example', 'audio_probe', '--', str(mode)], cwd=ROOT)
+    raw = subprocess.check_output(['cargo', 'run', '--locked', '--release',
+                                   '--example', 'audio_probe', '--', str(mode)], cwd=ROOT)
     offset, candidate = aligned(raw)
     print(f'Leading silence: official {start}, SDK {offset} samples')
     return 0 if compare(reference, candidate, CASES[args.case]) else 1

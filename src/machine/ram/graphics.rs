@@ -1,4 +1,4 @@
-//! Numeric drawing API following FAKE-08 814991a (graphics.cpp, picoluaapi.cpp,
+//! Numeric drawing API derived from FAKE-08 814991a (graphics.cpp, picoluaapi.cpp,
 //! PicoRam.h). See NOTICE-FAKE-08. All writable state lives on the bus.
 use super::{Bus, Ram};
 
@@ -22,19 +22,6 @@ fn one(n: u8) -> Vec<i32> {
 struct Args<'a>(&'a [i32]);
 
 impl Args<'_> {
-    // FAKE-08's implicit fix32 conversions truncate via double. PICO-8
-    // takes the signed high word, as do FAKE-08's explicit integer casts.
-    fn convert(&self, index: usize) -> i32 {
-        self.convert_or(index, 0)
-    }
-    fn convert_or(&self, index: usize, default: i32) -> i32 {
-        if crate::machine::PICO8 {
-            self.or(index, default)
-        } else {
-            self.0.get(index).map_or(default, |v| v / 65536)
-        }
-    }
-
     fn int(&self, index: usize) -> i32 {
         self.or(index, 0)
     }
@@ -82,13 +69,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 self.write(PEN, a.or(0, 6) as u8);
                 return Some(one(pen));
             }
-            // In FAKE-08 pset receives implicitly converted integers, unlike pget's
-            // explicit fix32 casts, which use the signed high word.
-            "pset" => self.pixel(
-                a.convert(0) as i16,
-                a.convert(1) as i16,
-                a.convert_or(2, pen.into()) as u8,
-            ),
+            "pset" => self.pixel(x as i16, y as i16, a.or(2, pen.into()) as u8),
             "pget" => {
                 let [cx, cy] = self.ram.camera_xy();
                 return Some(one(self
@@ -112,8 +93,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             }
             "clip" => {
                 let new = if args.len() >= 4 {
-                    let (x, y) = (a.convert(0), a.convert(1));
-                    [x, y, x + a.convert(2), y + a.convert(3)]
+                    [x, y, x + a.int(2), y + a.int(3)]
                 } else {
                     [0, 0, 128, 128]
                 };
@@ -125,7 +105,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
                 return Some(prev.to_vec());
             }
             "fillp" => {
-                // FAKE-08 reads transparency from bit 15 but returns it at bit 8.
+                // fillp reads transparency from bit 15 but returns it at bit 8.
                 let prev =
                     fixed(self.ram.word(0x5f31).into()) | (i32::from(self.ram.0[0x5f33]) << 8);
                 self.write(0x5f31, x as u8);

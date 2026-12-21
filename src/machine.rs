@@ -16,9 +16,7 @@ use std::cell::OnceCell;
 pub(crate) const SIZE: usize = 128;
 pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const SAVE_SIZE: usize = 32 + 256;
-// The profiles share the same machine but differ in guest-visible behavior.
-const PICO8: bool = cfg!(feature = "pico8-027");
-const VERSION: &[u8] = if PICO8 { b"P8T2" } else { b"P8\0\x02" };
+const VERSION: &[u8] = b"P8T2";
 const RAM_END: usize = 36 + 65536;
 
 #[derive(Serialize, Deserialize, Default)]
@@ -26,7 +24,6 @@ struct State {
     frames: u64,
     vm: Option<Vm>,
     input: Input,
-    #[cfg_attr(not(feature = "pico8-027"), serde(skip))]
     timing: timing::Timing,
     audio: Audio,
     key: Option<[u8; 32]>,
@@ -38,7 +35,6 @@ pub(crate) struct Machine {
     ram: Ram,
     state: State,
     rebind_storage: bool,
-    #[cfg(feature = "pico8-027")]
     pub paced: bool,
 }
 impl Machine {
@@ -51,7 +47,6 @@ impl Machine {
             ram,
             state: State::default(),
             rebind_storage: false,
-            #[cfg(feature = "pico8-027")]
             paced: false,
         })
     }
@@ -60,7 +55,6 @@ impl Machine {
         self.state = State::default();
         self.rebind_storage = false;
     }
-    #[cfg(feature = "pico8-027")]
     pub fn paced_audio(&mut self) -> Option<[[i16; 2]; 2196]> {
         // One 2196-sample callback per twelve 183-sample ticks. Accumulate
         // half samples at 60 Hz, excluding the pre-cart BIOS step.
@@ -99,13 +93,10 @@ impl Machine {
                 data.fill(0);
             }
         }
-        let edges = buttons & !state.input.previous;
         state.input.previous = buttons;
-        // Vm::Step installs the queued coroutine *after* ticking the old VM.
         if state.frames == 0 {
             // The BIOS tick calls update_buttons once before installing the cart.
             state.input.wait_for_release = buttons & 0x30 != 0;
-            #[cfg(feature = "pico8-027")]
             state.audio.desktop_start();
             state.frames = 1;
             #[cfg(feature = "profile")]
@@ -131,23 +122,18 @@ impl Machine {
             storage,
             dirty: false,
             buttons,
-            edges,
             input: &mut state.input,
             timing: &mut state.timing,
             frame: state.frames,
             sampled: false,
         };
-        if PICO8 {
-            console.bus.cycles = console.timing.pending;
-        }
+        console.bus.cycles = console.timing.pending;
         state
             .vm
             .as_mut()
             .ok_or("missing VM")?
             .run(program, &mut console)?;
-        if PICO8 {
-            console.timing.pending = console.bus.cycles;
-        }
+        console.timing.pending = console.bus.cycles;
         #[cfg(feature = "profile")]
         crate::profile::step(console.sampled);
         state.frames = state.frames.wrapping_add(1);

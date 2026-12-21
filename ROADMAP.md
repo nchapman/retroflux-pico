@@ -3,7 +3,7 @@
 The [port](PLAN.md) now runs cartridge programs on a resumable Rust VM.
 Official PICO-8 0.2.7 is the only correctness oracle. The next milestone
 is exact video and audio across 25 games using [official observations](docs/official-capture.md).
-Reuse frozen Lab inputs, never its expected emulator output. No model
+Reuse the [frozen gameplay inputs](suites/gameplay/README.md). No model
 session is needed. A reference self-match is not candidate parity.
 
 Record the font configuration with each comparison. The public fallback
@@ -45,7 +45,7 @@ count a title screen, demo, second route or synthetic fixture as another game.
 Run `mise run check`, `mise run build:export`, `mise run doctor` and
 `mise run verify`. The automated official baseline covers Signal Run,
 six PCM probes and two seconds of Pico Frogger audio. Passing it is not
-full gameplay acceptance. Lifecycle checks are additional gates. Report revisions, lock digests, passing,
+full gameplay acceptance. Lifecycle checks are additional gates. Report revisions, recording checksums, passing,
 differing and blocked counts, first differing frame/channel and a replay
 command. Missing coverage blocks completion. Never change pins, omit audio,
 patch a title or replace gameplay with scripted input to get a pass.

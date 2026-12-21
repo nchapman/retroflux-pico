@@ -5,7 +5,6 @@ Exit 0 for both matches, 1 for differences, 2 for capture/input errors.
 """
 import argparse
 from array import array
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -14,11 +13,22 @@ import tempfile
 import wave
 
 from audio_clock import record_paced
+from game_inputs import routes
 from audio_probe import read_pcm, record
 import pico8_capture as pico
 
 STANDARD = pico.PRIVATE / 'gameplay/standard'
 LENGTH = 2 * 22050
+
+
+def route(case_id, case, steps):
+    path = STANDARD / 'roms' / case['cart']
+    cart = path.read_bytes()
+    recording = STANDARD / 'recordings' / f'{case_id}.rfr'
+    inputs, checksum = pico.read_inputs(cart, recording, steps)
+    if checksum != case['checksum']:
+        raise ValueError('recording differs from frozen route')
+    return path, cart, inputs, checksum
 
 
 def source(binary, work, cart, inputs):
@@ -81,15 +91,10 @@ def main():
     print('Audio clock:', 'paced (2196 samples)' if paced else 'unpaced')
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
-    lock = json.loads((STANDARD / 'lock.json').read_text())
-    case = next((c for c in lock['plan']['cases'] if c['id'] == args.case), None)
+    case = routes().get(args.case)
     if not case:
-        parser.error('unknown standard case')
-    path = STANDARD / case['content']
-    cart = path.read_bytes()
-    inputs, checksum = pico.read_inputs(cart, STANDARD / case['recording'], args.steps)
-    if checksum != lock['expected'][args.case]['recording_checksum']:
-        raise ValueError('recording differs from frozen standard route')
+        parser.error('unknown gameplay case')
+    path, cart, inputs, checksum = route(args.case, case, args.steps)
     print(f'{args.case}: {args.steps} steps, {checksum}')
     root = pico.PRIVATE / 'captures'
     root.mkdir(exist_ok=True, parents=True)
@@ -105,8 +110,8 @@ def main():
     stable = compare('official A vs B', a, b)
     if not stable:
         print('Unstable reference: SDK comparison is inconclusive')
-    command = ['cargo', 'run', '--quiet', '--locked', '--release', '--features',
-               'pico8-027', '--example', 'game_audio', '--', path]
+    command = ['cargo', 'run', '--quiet', '--locked', '--release',
+               '--example', 'game_audio', '--', path]
     if paced:
         command.append('--paced')
     # Like the callback wrapper, sample the first mask of each 30 Hz pair.

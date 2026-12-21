@@ -1,5 +1,6 @@
 """Tests for the audio diagnostic, without a licensed player or cartridge."""
 from contextlib import redirect_stdout
+import hashlib
 from io import StringIO
 from pathlib import Path
 import struct
@@ -10,6 +11,7 @@ import wave
 
 import audio_clock
 import game_audio
+import game_inputs
 from audio_probe import LENGTH, SPAN, aligned, compare, read_wav
 
 
@@ -53,6 +55,18 @@ class AudioClockTests(unittest.TestCase):
 
 
 class AudioProbeTests(unittest.TestCase):
+    def test_malformed_route_or_empty_pin_is_an_input_error(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(game_inputs, 'ROOT', Path(directory)):
+            manifest = Path(directory) / 'suites/gameplay/inputs.json'
+            manifest.parent.mkdir(parents=True)
+            for data, pin in [(b'{}', ''), (b'[]', None), (b'{"cart": {}}', None)]:
+                manifest.write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                manifest.with_suffix('.sha256').write_text(
+                    f'{digest}  suites/gameplay/inputs.json' if pin is None else pin)
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    game_inputs.routes()
+
     def test_align_once_and_preserve_internal_silence(self):
         raw = struct.pack('<hh', -42, 12) + bytes(2 * (LENGTH - 2))
         start, samples = aligned(bytes(24) + raw + bytes(10))

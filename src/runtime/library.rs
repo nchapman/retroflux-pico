@@ -9,8 +9,7 @@ impl Vm {
         self.fuel = 1_000_000;
         let globals = Value::Table(0);
         self.set(&globals, Value::name("_ENV"), globals.clone())?;
-        // emojiconversion.cpp console byte order, and the numeric constants
-        // installed by create_sandbox before executing cartridge code.
+        // Button glyphs in guest bit order, followed by fill patterns.
         for (n, key) in [0x8b, 0x91, 0x94, 0x83, 0x8e, 0x97].into_iter().enumerate() {
             self.set(&globals, Value::string(vec![key]), Value::int(n as i32))?;
         }
@@ -140,9 +139,9 @@ impl Vm {
         let result = match name {
             "rnd" => {
                 if let Value::Table(_) = a {
-                    let shift = if cfg!(feature = "pico8-027") { 8 } else { 16 };
-                    let n = devices.random((self.length(a)? as i32) << shift);
-                    self.get(a, &Value::int(1 + (n >> shift)))?
+                    // Table draws use eight fractional bits.
+                    let n = devices.random((self.length(a)? as i32) << 8);
+                    self.get(a, &Value::int(1 + (n >> 8)))?
                 } else {
                     Value::Num(devices.random(if args.is_empty() { 65536 } else { a.number() }))
                 }
@@ -246,8 +245,7 @@ impl Vm {
                 if range.clone().count() > 32767 {
                     return Err("too many results".into());
                 }
-                // z8lua's table.unpack uses lua_rawgeti. The other sequence
-                // helpers are Lua loops in FAKE-08 and use normal indexing.
+                // Unlike the other sequence helpers, unpack bypasses __index.
                 return range.map(|i| self.raw(*id, &Value::int(i))).collect();
             }
             "count" => {

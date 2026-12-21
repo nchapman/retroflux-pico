@@ -19,17 +19,8 @@ description = "Build the native core and libretro candidate in target/release"
 depends = ["lock"]
 run = "cargo build --release --locked --workspace"
 
-[tasks."bench:suite"]
-description = "Build and time one frozen suite; pass --suite NAME after --"
-depends = ["build:export"]
-run = "sh tools/lab.sh --local retroflux.local.toml suite bench"
-
-[tasks."doctor:public"]
-description = "Check configured public suite plans and pins without private assets"
-run = "sh tools/lab.sh doctor --public"
-
 [tasks.doctor]
-description = "Check the official app, font and frozen input lock without launching the player"
+description = "Check the official app, font and frozen gameplay inputs without launching the player"
 run = ".retroflux/oracle-env/bin/python -B tools/official.py --doctor"
 
 [tasks.verify]

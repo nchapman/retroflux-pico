@@ -87,7 +87,7 @@ impl Buffer {
     }
 
     pub fn boundary(&mut self, stream: &mut Stream, old: &Voice, next: &Voice) {
-        if next.console_noise() {
+        if next.console_noise {
             let mut tail = self.walk;
             self.fill(stream, next);
             for (t, pcm) in (0..64).zip(&mut self.samples) {

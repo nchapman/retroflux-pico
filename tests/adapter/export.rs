@@ -94,13 +94,11 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
             "build",
             "--release",
             "--locked",
-            "--no-default-features",
             "-p",
             "retroflux-pico-libretro",
             "--target-dir",
         ])
         .arg(&target)
-        .args(cfg!(feature = "pico8-027").then_some("--features=pico8-027"))
         .status()?;
     assert!(status.success(), "failed to build workspace export");
     let library = target
@@ -109,9 +107,8 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
     let a = Witness::record(1);
     let b = Witness::record(8);
     assert!(a.frames[1].video != b.frames[1].video);
-    let paced = cfg!(feature = "pico8-027")
-        .then(|| Witness::configured(1, &[("pico_audio_clock", "paced")]));
-    for title in [&a, &a, &b, &a].into_iter().chain(paced.as_ref()) {
+    let paced = Witness::configured(1, &[("pico_audio_clock", "paced")]);
+    for title in [&a, &a, &b, &a, &paced] {
         #[expect(
             unsafe_code,
             reason = "the pinned loader requires an explicit trust decision"

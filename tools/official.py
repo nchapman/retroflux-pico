@@ -1,4 +1,4 @@
-"""Run the measured official desktop baseline, not the historical Lab oracle."""
+"""Run the official PICO-8 desktop baseline."""
 import argparse
 import hashlib
 import os
@@ -7,30 +7,30 @@ import subprocess
 import sys
 
 from audio_probe import CASES
+from game_audio import route
+from game_inputs import routes
 from pico8_capture import DEFAULT, ROOT
 
 PLAYER = 'e7e93cf1e5da31e4fd82eff9ac0d1eb75c49d50bf8a0ed31c4c13b7f2bc92819'
-PINS = ROOT / 'suites/gameplay/acceptance/standard.sha256'
-
-
-def check(label, path, digest):
-    actual = hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual != digest:
-        raise ValueError(f'{label}: unexpected SHA-256 {actual}')
-    print(f'{label}: {actual}', flush=True)
+PILOT = 'pico-frogger'
+STEPS = 300
 
 
 def doctor(binary):
     if sys.platform != 'darwin':
         raise ValueError('the paced desktop baseline requires macOS')
-    check('PICO-8 0.2.7', binary, PLAYER)
+    actual = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if actual != PLAYER:
+        raise ValueError(f'PICO-8 0.2.7: unexpected SHA-256 {actual}')
+    print(f'PICO-8 0.2.7: {actual}', flush=True)
     font = Path(os.environ.get('PICO_FONT', ''))
     if not font.is_absolute() or not font.is_file() or font.stat().st_size != 2048:
         raise ValueError('set PICO_FONT to the absolute path of a matching 2048-byte font')
     print('Font:', hashlib.sha256(font.read_bytes()).hexdigest(), flush=True)
-    for line in PINS.read_text().splitlines():
-        digest, name = line.split()
-        check(name, ROOT / name, digest)
+    cases = routes()
+    for case_id, case in cases.items():
+        route(case_id, case, STEPS if case_id == PILOT else 1)
+    print(f'{len(cases)} frozen recordings and cartridge IDs verified', flush=True)
 
 
 def main():
@@ -47,10 +47,10 @@ def main():
         subprocess.run([sys.executable, '-B', ROOT / 'tools' / script, '--binary', binary,
                         *options], cwd=ROOT, check=True)
 
-    run('signal_run.py', '--pico8-027')
+    run('signal_run.py')
     for case in CASES:
         run('audio_probe.py', '--case', case)
-    run('game_audio.py', '--case', 'pico-frogger', '--steps', '300')
+    run('game_audio.py', '--case', PILOT, '--steps', str(STEPS))
     print('Official baseline matched: Signal Run, PCM probes and Pico Frogger audio only.')
     return 0
 

@@ -24,9 +24,7 @@ impl Op {
     #[inline(always)]
     fn fetch<'a>(ops: &'a [Op], pc: usize, devices: &mut impl Devices) -> Answer<&'a Op> {
         let op = ops.get(pc).ok_or("invalid program counter")?;
-        if cfg!(feature = "pico8-027") {
-            devices.charge_cpu(op.cycles(ops.get(pc + 1)));
-        }
+        devices.charge_cpu(op.cycles(ops.get(pc + 1)));
         Ok(op)
     }
 
@@ -169,7 +167,7 @@ impl Frame {
     ) -> Answer<usize> {
         let lhs = local_at(objects, self, a)?;
         if let Value::Num(n) = *lhs {
-            if let [_, Op::ReadField(field, _), _, Op::Binary(kind, _), ..] = tail
+            if let [_, Op::ReadField(field), _, Op::Binary(kind, _), ..] = tail
                 && let Value::Table(id) = *local_at(objects, self, b)?
                 && let Some(Object::Table(t)) = objects.get(id)
                 && let Some(Value::Num(m)) = t.cached(field)
@@ -198,7 +196,7 @@ impl Frame {
     ) -> Answer<usize> {
         let t = local_at(objects, self, depth)?;
         if let Value::Table(id) = *t
-            && let Some(Op::ReadField(key, _)) = tail.first()
+            && let Some(Op::ReadField(key)) = tail.first()
         {
             if let Some(Object::Table(table)) = objects.get(id)
                 && let Some(v) = table.cached(key)
@@ -352,7 +350,7 @@ impl Frame {
                 };
                 self.stack.push(v.clone());
             }
-            Op::ReadField(key, _) => {
+            Op::ReadField(key) => {
                 let Some(Value::Table(id)) = self.stack.last() else {
                     return Ok(false);
                 };
@@ -461,7 +459,7 @@ impl Frame {
             return Ok(true);
         }
         if let Value::Table(id) = v
-            && let Some(Op::ReadField(field, _)) = ops.get(*pc)
+            && let Some(Op::ReadField(field)) = ops.get(*pc)
             && let Some(Object::Table(t)) = objects.get(*id)
             && let Some(value) = t.cached(field)
         {

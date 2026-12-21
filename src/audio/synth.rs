@@ -2,15 +2,11 @@
 //! arm64 reference's rounding in interpolation and filter feedback.
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub(super) struct Noise(u32, #[cfg(feature = "pico8-027")] pub super::noise::Stream);
+pub(super) struct Noise(u32, pub super::noise::Stream);
 
 impl Default for Noise {
     fn default() -> Self {
-        Self(
-            1,
-            #[cfg(feature = "pico8-027")]
-            super::noise::Stream::default(),
-        )
+        Self(1, super::noise::Stream::default())
     }
 }
 
@@ -38,13 +34,10 @@ pub(super) struct Voice {
     pub music: bool,
     pub phase: f32,
     // The second oscillator survives rests even when the primary restarts.
-    #[cfg(feature = "pico8-027")]
     #[serde(default)]
     secondary: u16,
-    #[cfg(feature = "pico8-027")]
     #[serde(default)]
     delta: u16,
-    #[cfg(feature = "pico8-027")]
     #[serde(default)]
     pub console_noise: bool,
     noise_phase: f32,
@@ -52,7 +45,6 @@ pub(super) struct Voice {
 }
 
 impl Voice {
-    #[cfg(feature = "pico8-027")]
     pub fn start_at(&mut self, phase: u16) {
         self.phase = f32::from(phase) / 65536.0;
         self.secondary = phase;
@@ -62,12 +54,11 @@ impl Voice {
     pub fn silent(&self) -> Self {
         // After a rest, restart the primary oscillator and its noise
         // clock together. A fading tail keeps its own copy of both.
-        let restart = cfg!(feature = "pico8-027") && self.frequency == 0.0;
+        let restart = self.frequency == 0.0;
         Self {
             phase: if restart { 0.0 } else { self.phase },
             noise_phase: if restart { 0.0 } else { self.noise_phase },
             noise_value: self.noise_value,
-            #[cfg(feature = "pico8-027")]
             secondary: self.secondary,
             ..Self::default()
         }
@@ -82,51 +73,34 @@ impl Voice {
             // Undo f32 Hz conversion error before truncating fractional steps.
             let delta = (step * 65536.0 + 0.0005) as u16;
             self.phase = (self.phase + f32::from(delta) / 65536.0).fract();
-            #[cfg(feature = "pico8-027")]
-            {
-                self.delta = delta;
-                self.secondary = if self.console_noise {
-                    self.secondary
-                } else if self.instrument == 7 {
-                    self.secondary
-                        .wrapping_add((u32::from(delta) * 127 / 128) as u16)
-                } else {
-                    (self.phase * 65536.0) as u16
-                };
-            }
+            self.delta = delta;
+            self.secondary = if self.console_noise {
+                self.secondary
+            } else if self.instrument == 7 {
+                self.secondary
+                    .wrapping_add((u32::from(delta) * 127 / 128) as u16)
+            } else {
+                (self.phase * 65536.0) as u16
+            };
         } else {
             self.phase += step as f32;
         }
     }
 
     #[inline]
-    #[cfg(feature = "pico8-027")]
     pub fn noise_tick(&mut self) {
         // A following phaser hears the start of the last noise tick.
         self.secondary = (self.phase * 65536.0) as u16;
     }
 
-    #[cfg(feature = "pico8-027")]
     pub fn delta(&self) -> u16 {
         self.delta
     }
 
-    pub fn console_noise(&self) -> bool {
-        #[cfg(feature = "pico8-027")]
-        {
-            self.console_noise
-        }
-        #[cfg(not(feature = "pico8-027"))]
-        {
-            false
-        }
-    }
-
     pub fn plain(&self) -> bool {
-        cfg!(feature = "pico8-027")
-            && self.filters == 0
+        self.filters == 0
             && !self.custom
-            && (matches!(self.instrument, 0..=5 | 7) || self.console_noise())
+            && (matches!(self.instrument, 0..=5 | 7) || self.console_noise)
     }
 
     // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
@@ -145,7 +119,6 @@ impl Voice {
             }
             5 if p < 32768 => 8192 - (p - 16384).abs(),
             5 => (16384 - (p - 49152).abs()) * 2 / 3 - 8192,
-            #[cfg(feature = "pico8-027")]
             7 => triangle(p) + triangle(i32::from(self.secondary)) / 2,
             _ => unreachable!(),
         };
@@ -162,7 +135,7 @@ impl Voice {
     }
 
     pub fn changed(&self, old: &Self) -> bool {
-        if self.console_noise() && old.console_noise() {
+        if self.console_noise && old.console_noise {
             return false;
         }
         if self.plain() && old.plain() {

@@ -2,7 +2,6 @@
 //! Zepto-8 playback, synth and filters (Sam Hocevar, 2016–2024, WTFPL 2).
 //! See NOTICE-FAKE-08. The host drains one block every other 60 Hz frame.
 mod channel;
-#[cfg(feature = "pico8-027")]
 mod noise;
 mod synth;
 #[cfg(test)]
@@ -118,9 +117,6 @@ fn duration(ram: &[u8], tracks: &[u8]) -> f64 {
 }
 
 fn mix(channels: [i32; 4], music: [bool; 4]) -> i16 {
-    if !cfg!(feature = "pico8-027") {
-        return channels.iter().sum::<i32>().clamp(-32767, 32767) as i16;
-    }
     // In-phase sweeps show separate music and SFX buses. Each limits
     // channel pairs, then their sum, before a final shared limiter.
     fn compress(sample: i32) -> i32 {
@@ -136,7 +132,6 @@ fn mix(channels: [i32; 4], music: [bool; 4]) -> i16 {
 }
 
 impl Audio {
-    #[cfg(feature = "pico8-027")]
     pub(crate) fn desktop_start(&mut self) {
         // The desktop player leaves both oscillators on channel 0 at
         // this phase before the cart runs, independent of idle duration.
@@ -254,10 +249,8 @@ impl Audio {
 
     fn start_pattern(&mut self, ram: &[u8], id: i32) {
         for ch in &mut self.channels {
-            if ch.music || cfg!(feature = "pico8-027") {
-                // An interrupting SFX must not resume a superseded track.
-                ch.pending = None;
-            }
+            // An interrupting SFX must not resume a superseded track.
+            ch.pending = None;
             if ch.music {
                 ch.main.id = None;
             }
@@ -288,7 +281,7 @@ impl Audio {
 
     fn advance_music(&mut self, ram: &[u8], dt: f64) {
         let m = &mut self.music;
-        if cfg!(feature = "pico8-027") && m.slope == f32::MIN {
+        if m.slope == f32::MIN {
             // music(-1) stops sequencing but the outgoing voices still
             // release at their last gain, unlike a timed fade to silence.
             let gain = m.gain;
@@ -299,7 +292,7 @@ impl Audio {
         let step = TICKS_PER_SECOND * dt;
         let before = m.tick;
         m.tick += step;
-        if cfg!(feature = "pico8-027") && (m.tick - m.tick.round()).abs() < 1e-8 {
+        if (m.tick - m.tick.round()).abs() < 1e-8 {
             m.tick = m.tick.round();
         }
         m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).clamp(0.0, 1.0);
@@ -308,12 +301,7 @@ impl Audio {
             return;
         }
         // The official player emits the entire final tick before switching.
-        let elapsed = if cfg!(feature = "pico8-027") {
-            before
-        } else {
-            m.tick
-        };
-        if elapsed < m.duration {
+        if before < m.duration {
             return;
         }
         let tracks = pattern(ram, m.pattern);
@@ -328,7 +316,7 @@ impl Audio {
         }
         m.count = m.count.wrapping_add(1);
         self.start_pattern(ram, next);
-        if cfg!(feature = "pico8-027") && self.music.pattern >= 0 {
+        if self.music.pattern >= 0 {
             self.music.tick = step;
         }
     }

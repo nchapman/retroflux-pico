@@ -385,10 +385,10 @@ impl Vm {
                 let v = self.frame()?.single()?;
                 self.store_global(global, v)?;
             }
-            Op::ReadField(field, fallback) => {
+            Op::ReadField(field) => {
                 self.spend(1 + field.key.bytes_len() / 16)?;
                 self.frame()?.pc += 1;
-                self.read_field(program, field, *fallback)?;
+                self.read_field(program, field)?;
             }
             Op::Load(name) => {
                 let v = self.load(name)?;
@@ -409,22 +409,18 @@ impl Vm {
             Op::Index(_) | Op::LocalIndex => {
                 let k = self.pop()?;
                 let t = self.pop()?;
-                let fallback = match op {
-                    Op::Index(Some(name)) => self.local(name)?.is_some(),
-                    _ => matches!(op, Op::LocalIndex),
-                };
-                self.index(program, t, k, false, fallback)?;
+                self.index(program, t, k, false)?;
             }
             Op::ReadTarget => {
                 let [.., t, k] = self.frame()?.stack.as_slice() else {
                     return Err("missing target".into());
                 };
                 let (t, k) = (t.clone(), k.clone());
-                self.index(program, t, k, false, true)?;
+                self.index(program, t, k, false)?;
             }
             Op::Method(name) => {
                 let t = self.pop()?;
-                self.index(program, t, Value::name(name), true, false)?;
+                self.index(program, t, Value::name(name), true)?;
             }
             Op::New => {
                 let t = self.table()?;

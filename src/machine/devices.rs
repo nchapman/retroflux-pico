@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Input {
+    // Last host sample is part of P8T2 checkpoints, not the guest edge detector.
     pub previous: u8,
     pub wait_for_release: bool,
     held: u8,
@@ -52,7 +53,6 @@ pub(super) struct Console<'a, F> {
     pub storage: &'a mut [u8; SAVE_SIZE],
     pub dirty: bool,
     pub buttons: u8,
-    pub edges: u8,
     pub timing: &'a mut super::timing::Timing,
     pub input: &'a mut Input,
     pub frame: u64,
@@ -66,12 +66,10 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         self.timing.draw_due()
     }
     fn sample(&mut self, poll: Poll) {
-        if super::PICO8 {
-            self.timing.poll(poll, &mut self.bus.cycles);
-        }
+        self.timing.poll(poll, &mut self.bus.cycles);
         // A manual loop needs flip() to poll, but an explicit flip in a
         // callback must not consume the same step's edge a second time.
-        if super::PICO8 && (poll == Poll::AfterDraw || (poll == Poll::Flip && self.sampled)) {
+        if poll == Poll::AfterDraw || (poll == Poll::Flip && self.sampled) {
             return;
         }
         self.sampled = true;
@@ -83,38 +81,11 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             self.bus.write(0x5f4c, 0);
             return;
         }
-        if super::PICO8 {
-            self.input.update(self.buttons, poll, &self.bus.ram.0);
-            self.bus.write(0x5f4c, self.buttons);
-            return;
-        }
-        self.input.pressed = self.edges;
-        self.input.held = self.buttons;
+        self.input.update(self.buttons, poll, &self.bus.ram.0);
         self.bus.write(0x5f4c, self.buttons);
-        let delay = match self.bus.ram.0[0x5f5c] {
-            0 => 15,
-            255 => return,
-            n => u32::from(n),
-        };
-        // Input.cpp uses the delay register when a custom interval is enabled.
-        let interval = if self.bus.ram.0[0x5f5d] == 0 {
-            4
-        } else {
-            delay
-        };
-        for (i, n) in self.input.duration.iter_mut().enumerate() {
-            *n = if self.buttons & (1 << i) == 0 {
-                0
-            } else {
-                n.saturating_add(1)
-            };
-            if *n == delay || *n >= delay && n.is_multiple_of(interval) {
-                self.input.pressed |= 1 << i;
-            }
-        }
     }
     fn random(&mut self, range: i32) -> i32 {
-        if super::PICO8 && range == 0 {
+        if range == 0 {
             return 0;
         }
         let a = self.read(0x5f44, 4) as u32;
@@ -129,9 +100,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         self.bus.ram.sample_graphics(name, a, b)
     }
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
-        if super::PICO8 {
-            self.charge_cpu(super::timing::api_cost(name, args));
-        }
+        self.charge_cpu(super::timing::api_cost(name, args));
         let raw = |i: usize| args.get(i).map_or(0, Value::number);
         let int = |i| raw(i) >> 16;
         let address = || int(0) as u16 as usize;
@@ -156,7 +125,7 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             }
             // PICO-8 0.2.7 -x starts at tick 2 and advances before the
             // first callback. The first update60 shares the init host step.
-            "time" | "t" if super::PICO8 => {
+            "time" | "t" => {
                 let ticks = if self.frame == 1 && !self.sampled {
                     2
                 } else {
@@ -165,17 +134,8 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
                 let ticks = ticks.wrapping_add(u64::from(self.timing.extra_ticks(self.bus.cycles)));
                 Value::Num(((u128::from(ticks) << 16) / 60) as i32)
             }
-            // FAKE-08 casts frameCount to fix32 *before* division. The
-            // signed frame counter wrapping at 32768 is guest-visible.
-            "time" | "t" => Value::Num(
-                crate::fixed::binary("/", (self.frame as i32) << 16, 60 << 16).unwrap_or(0),
-            ),
             "srand" => {
-                let bits = if super::PICO8 {
-                    raw(0) & i32::MAX
-                } else {
-                    raw(0)
-                };
+                let bits = raw(0) & i32::MAX;
                 let seed = match bits {
                     0 => 0xdeadbeefu32 as i32,
                     n => n,

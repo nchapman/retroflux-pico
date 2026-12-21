@@ -8,11 +8,11 @@ input recording. Keep the existing input pins and report coverage limits.
 
 On macOS, follow [private setup](#replay-an-existing-recording), set
 [`PICO_FONT`](../README.md#build-and-test) and install the frozen
-[standard inputs](../suites/gameplay/README.md#offline-handoff).
+[standard inputs](../suites/gameplay/README.md).
 Run `mise run doctor` and `mise run verify` from the repository root.
 For a different install path append `-- --binary PATH` to each command.
 The runner checks the pinned executable digest, reports the font digest
-and verifies the plan and lock before starting fresh captures. It stops
+and verifies all 25 recording checksums and cart IDs before starting fresh captures. It stops
 on the first error or mismatch. The baseline covers Signal Run, all six
 PCM probes and the paced gameplay audio pilot, not the full 25-game goal.
 
@@ -61,16 +61,15 @@ Regions locate differences, not necessarily their cause. Exit codes: 0 exact, 1 
 replay error. Refresh the
 baseline for a different player version or after editing the cart or hook.
 
-The default SDK and export profile (`pico8-027`) targets the app
+The shared SDK and export implementation targets the app
 for black, fractional drawing and map coordinates, clipping, line rounding,
 flipped and stretched sprite sampling, text placement, table lookups,
-`rnd(0)`, `rnd(table)` and the `-x` callback clock. Save states are
-profile-specific. The virtual workload estimate accounts for startup time
+`rnd(0)`, `rnd(table)` and the `-x` callback clock. The virtual workload
+estimate accounts for startup time
 and skipped draws separately from the VM safety limit. It approximates
 instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
-The feature does not provide a font. With a matching private font, all 264
-Signal Run samples matched 0.2.7 at RGB565; with the FAKE-08 comparison font,
-264 pixels differed on the font page. This does not establish full game parity.
+With a matching private font, all 264
+Signal Run samples matched 0.2.7 at RGB565. This does not establish full game parity.
 
 This compares video only. `cargo test --test signal_run` exercises reset,
 input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
@@ -106,8 +105,8 @@ leading silence, then aligns **once** on the first nonzero sample and compares
 normalize amplitudes or remove internal silences. Silence, truncated data and
 sound beyond the comparison window are errors.
 
-Two official runs agreed on all 46,848 samples after alignment. The experimental
-`pico8-027` profile matched every sample for triangle, tilted triangle, saw,
+Two official runs agreed on all 46,848 samples after alignment. The SDK
+matched every sample for triangle, tilted triangle, saw,
 square, pulse, organ, noise and phaser.
 The [sequence probe](../examples/audio-sequence.p8) tests three more cases,
 each with the same window length. Pass the matching `--case` on replay:
@@ -200,7 +199,7 @@ due. The comparison still uses the player's own WAV, not the FIFO. Page
 size and initial buffering are empirical for this desktop build. Use
 `--unpaced` for the original dummy-driver comparison.
 
-The `pico8-027` SDK and export expose the startup option
+The SDK and export expose the startup option
 `pico_audio_clock=paced` for this experiment. Both sides budget 22,050
 samples per second and release a 2,196-sample buffer (12 ticks) when due.
 The SDK runs the BIOS step before submitting the first frozen mask. At
@@ -216,7 +215,7 @@ wrapper's input and timing limitations still apply.
 
 ## Standard gameplay diagnostic (0.2.7)
 
-With `pico8-027` and a matching private font, all 25 standard routes exceeded
+With a matching private font, all 25 standard routes exceeded
 99% matching RGB565 pixels. Across 17,372 observations, 16,294 were identical;
 23 routes matched throughout. These are **video diagnostics**, not audio or
 frame-exact acceptance. Two routes still differed:
@@ -226,9 +225,7 @@ frame-exact acceptance. Two routes still differed:
 | Birds with Guns | 99.89439% | 1 |
 | To a Starling | 99.39621% | 175 |
 
-The private run used the standard lock with checksum
-`3a03c9af96d6aa14c005173deabb045f5f49cc4fd631a3ab4f656e319ff24505`.
-It used fresh saves, seed 1, and PNGs rather than the GIF workflow below.
+The private run used the standard recordings, fresh saves, seed 1, and PNGs rather than the GIF workflow below.
 The compact hook supplied recorded P1 masks and precomputed default `btnp`
 edges at each update (every other input step at 30 Hz), counting explicit
 `flip()` calls as frame boundaries. For carts near the token limit, private

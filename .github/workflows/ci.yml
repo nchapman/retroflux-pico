@@ -27,6 +27,8 @@ jobs:
           version: '2026.10.11'
           cache: false
 
+      - name: Verify gameplay input manifest
+        run: python3 -B tools/game_inputs.py
       - run: mise run check
       - name: Report native coverage
         run: |
@@ -34,20 +36,3 @@ jobs:
           mise exec -- cargo install --locked --version 0.9.1 cargo-llvm-cov
           mise run coverage
       - run: mise run build:export
-
-      - name: Detect configured project suites
-        id: project
-        shell: python
-        run: |
-          import os, tomllib
-          with open("retroflux.toml", "rb") as manifest:
-              suites = tomllib.load(manifest).get("suites", {})
-          if suites == {}:
-              print("::notice::No project suites configured; public plan checks skipped.")
-          else:
-              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                  print("configured=true", file=output)
-
-      - name: Validate public plans and pins with the pinned Lab
-        if: steps.project.outputs.configured == 'true'
-        run: mise run doctor:public

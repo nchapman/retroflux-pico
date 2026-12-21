@@ -379,8 +379,8 @@ impl Vm {
         }
         Err("cyclic __index".into())
     }
-    // z8lua OP_GETTABLE and OP_GETTABUP consult the cart sandbox for
-    // missing string keys. Native raw operations never take this path.
+    // Only name resolution through a local _ENV consults the cart globals
+    // for missing bindings. Ordinary table indexing does not.
     pub(super) fn lookup(&self, t: &Value, k: &Value) -> Answer<Value> {
         let value = self.get(t, k)?;
         if value == Value::Nil
@@ -400,7 +400,6 @@ impl Vm {
         t: Value,
         k: Value,
         method: bool,
-        fallback: bool,
     ) -> Answer<()> {
         let results = if method {
             self.push(t.clone())?;
@@ -414,7 +413,7 @@ impl Vm {
                 self.frame()?.accept_index(method, v);
                 return Ok(());
             }
-            return self.index_miss(program, id, k, results, fallback);
+            return self.index_miss(program, id, k, results);
         }
         let v = self.get(&t, &k)?;
         self.frame()?.accept_index(method, v);
@@ -440,7 +439,7 @@ impl Vm {
         let [
             Op::Mark,
             Op::LocalField(1),
-            Op::ReadField(field, _),
+            Op::ReadField(field),
             _,
             Op::LoadLocal(0),
             Op::Index(None),
@@ -475,12 +474,10 @@ impl Vm {
     fn index_miss(
         &mut self,
         program: &super::Program,
-        origin: Id,
+        mut id: Id,
         k: Value,
         results: super::Results,
-        fallback: bool,
     ) -> Answer<()> {
-        let mut id = origin;
         let method = matches!(results, super::Results::Method);
         for depth in 0..64 {
             if depth != 0
@@ -500,16 +497,7 @@ impl Vm {
                 }
                 Value::Table(next) => id = next,
                 _ => {
-                    let v = if !cfg!(feature = "pico8-027")
-                        && fallback
-                        && origin != 0
-                        && matches!(k, Value::Bytes(_))
-                    {
-                        self.get(&Value::Table(0), &k)?
-                    } else {
-                        Value::Nil
-                    };
-                    self.frame()?.accept_index(method, v);
+                    self.frame()?.accept_index(method, Value::Nil);
                     return Ok(());
                 }
             }
@@ -587,34 +575,21 @@ impl Vm {
         }
         Ok(Value::Table(0))
     }
-    pub(super) fn read_field(
-        &mut self,
-        program: &super::Program,
-        field: &Global,
-        fallback: bool,
-    ) -> Answer<()> {
+    pub(super) fn read_field(&mut self, program: &super::Program, field: &Global) -> Answer<()> {
         let t = self.pop()?;
         if let Value::Table(id) = t {
             let table = self.data(id)?;
             let value = if let Some(i) = table.global_slot(field) {
                 table.fields[i].1.clone()
             } else if table.meta.is_some() {
-                return self.index_miss(
-                    program,
-                    id,
-                    field.key.clone(),
-                    super::Results::One,
-                    fallback,
-                );
-            } else if !cfg!(feature = "pico8-027") && fallback && id != 0 {
-                self.load_global(field)?
+                return self.index_miss(program, id, field.key.clone(), super::Results::One);
             } else {
                 Value::Nil
             };
             self.frame()?.stack.push(value);
             return Ok(());
         }
-        self.index(program, t, field.key.clone(), false, fallback)
+        self.index(program, t, field.key.clone(), false)
     }
 
     #[inline]
