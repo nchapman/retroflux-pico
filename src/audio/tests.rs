@@ -243,6 +243,38 @@ fn official_effects_use_discrete_ticks_and_crossfade_changes() {
     }
 }
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_loud_mix_limits_channel_pairs_before_summing() {
+    // In-phase triangles, key 33, full volume. The pair boundaries matter
+    // even when the sum of the individual samples is identical.
+    for (mask, expected) in [
+        (0b0011, [-24578, 24591, 24633, -24631, -24622]),
+        (0b0110, [-24589, 24655, 24861, -24853, -24809]),
+        (0b1010, [-24589, 24655, 24861, -24853, -24809]),
+        (0b1100, [-24578, 24591, 24633, -24631, -24622]),
+        (0b1110, [-25076, 25123, 25267, -25262, -25230]),
+        (0b1111, [-25564, 25590, 25673, -25670, -25652]),
+    ] {
+        let mut ram = square();
+        let mut audio = Audio::default();
+        for ch in 0..4 {
+            if mask & (1 << ch) != 0 {
+                let base = SOUND + ch * 68;
+                ram[base..base + 2].copy_from_slice(&[33, 14]);
+                ram[base + 65] = 8;
+                audio.call(&ram, "sfx", &[ch as i32 * ONE, ch as i32 * ONE]);
+            }
+        }
+        let pcm = audio.render(&ram);
+        assert_eq!(
+            [49, 72, 74, 99, 100].map(|i| pcm[i][0]),
+            expected,
+            "mask {mask:04b}"
+        );
+    }
+}
+
 #[test]
 fn square_wave_attack_detune_and_filter_history() {
     let mut ram = square();
@@ -378,11 +410,16 @@ fn check_block(audio: &mut Audio, ram: &[u8]) {
         if !paused && (0..64).contains(&reference.music.pattern) {
             reference.advance_music(ram, controls[0].dt);
         }
-        let mut mix = 0;
-        for (ch, control) in reference.channels.iter_mut().zip(&controls) {
-            mix += ch.sample(ram, control, &reference.music, &mut reference.noise, paused);
-        }
-        [mix.clamp(-32767, 32767) as i16; 2]
+        let samples = std::array::from_fn(|i| {
+            reference.channels[i].sample(
+                ram,
+                &controls[i],
+                &reference.music,
+                &mut reference.noise,
+                paused,
+            )
+        });
+        [super::mix(samples); 2]
     });
     assert_eq!(audio.render(ram), expected);
     let actual = serde_json::to_string(audio).unwrap();

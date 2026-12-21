@@ -14,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let cart = match mode {
         0 => include_str!("audio-probe.p8"),
         1..=3 => include_str!("audio-sequence.p8"),
+        4 => include_str!("audio-levels.p8"),
         _ => return Err("unknown audio probe".into()),
     };
     let (_, source) = cart.split_once("__lua__\n").unwrap();

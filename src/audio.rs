@@ -115,6 +115,21 @@ fn duration(ram: &[u8], tracks: &[u8]) -> f64 {
     if ticks == 0 { 32.0 } else { f64::from(ticks) }
 }
 
+fn mix(channels: [i32; 4]) -> i16 {
+    if !cfg!(feature = "pico8-027") {
+        return channels.iter().sum::<i32>().clamp(-32767, 32767) as i16;
+    }
+    // In-phase two- and three-voice sweeps show two distinct slopes.
+    // Compress each pair first, then the combined signal. Preserve the
+    // sign of the excess so negative peaks also truncate toward zero.
+    fn compress(sample: i32, divisor: i32) -> i32 {
+        let dry = sample.clamp(-24576, 24576);
+        dry + (sample - dry) / divisor
+    }
+    let [a, b, c, d] = channels;
+    compress(compress(a + b, 5) + compress(c + d, 5), 25) as i16
+}
+
 impl Audio {
     pub(crate) fn call(&mut self, ram: &[u8], name: &str, args: &[i32]) -> Option<Vec<i32>> {
         let arg = |i: usize, fallback| args.get(i).map_or(fallback, |x| x >> 16);
@@ -310,7 +325,7 @@ impl Audio {
                 if sample != 0 && sequencing && (0..64).contains(&self.music.pattern) {
                     self.advance_music(ram, controls[0].dt);
                 }
-                let mut mix = 0;
+                let mut samples = [0; 4];
                 for (i, ch) in self.channels.iter_mut().enumerate() {
                     if idle[i] {
                         // A new pattern can launch an idle track mid-block.
@@ -320,9 +335,9 @@ impl Audio {
                         ch.skip_idle(sample);
                         idle[i] = false;
                     }
-                    mix += ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
+                    samples[i] = ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
                 }
-                *output = [mix.clamp(-32767, 32767) as i16; 2];
+                *output = [mix(samples); 2];
             }
         }
         for (ch, idle) in self.channels.iter_mut().zip(idle) {

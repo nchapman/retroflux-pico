@@ -79,6 +79,7 @@ python -B tools/audio_probe.py --reference .retroflux/captures/audio-XXXXXXXX
 python -B tools/audio_probe.py --case effects
 python -B tools/audio_probe.py --case music
 python -B tools/audio_probe.py --case mix
+python -B tools/audio_probe.py --case levels
 ```
 
 The first live run opens a small desktop player window for up to 12 seconds.
@@ -107,9 +108,32 @@ each with the same window length. Pass the matching `--case` on replay:
 - `music`: two successive patterns at speed 4, square then triangle.
 - `mix`: simultaneous square and triangle SFX on channels 1 and 2.
 
-All three matched exactly in local testing. These cases do not establish
-startup latency, arbitrary mixing levels, custom instruments or filters.
+All three matched exactly in local testing. The [levels probe](../examples/audio-levels.p8)
+adds full-volume voices in unison, then changes one channel's pitch or waveform.
+It also matched all 46,848 samples. Moving the same two voices from channels
+1+2 to 2+3 changed the peaks. The observed transfer curve compresses the
+part beyond ±24,576 by 5:1 for each channel pair (0+1 and 2+3), then by 25:1
+for their sum. Integer division truncates toward zero at both stages.
+These probes do not establish startup latency, custom instruments or filters.
 Default FAKE-08 acceptance still compares unaligned output.
+
+#### Noise observations
+
+For a sustained test, use a private copy of the instrument probe. Set `w=6`
+and the high note byte to `1+2*volume` for all 32 notes, leaving the speed
+at 8. Read the first 46,848 samples from onset directly from the WAV: the
+release extends past the normal comparison window. Do not discard internal
+silence or realign at note boundaries.
+
+At key 33 and volume 7, a repeat and a run with `srand(123)` before `sfx`
+both matched the baseline sample for sample. Within each 183-sample tick,
+offsets 64–182 fell on multiples of 105 except for 12 compressed peaks in
+the recording. At volume 1 all 30,464 such samples were multiples of 15.
+Even and odd samples behaved differently: at volume 7, 14,133 of 15,104
+even indices with tick offset ≥65 matched the preceding sample clamped to
+[−10,080, 9,975], versus only 83 odd indices. Indices start at zero at onset.
+These are measurements, not a noise generator model. The random sequence
+and the exceptions to the paired-sample behavior remain unexplained.
 
 ### Frozen gameplay audio pilot
 
