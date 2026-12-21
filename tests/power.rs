@@ -38,6 +38,43 @@ fn paced_audio_applies_commands_before_the_next_desktop_buffer() {
 }
 
 #[test]
+fn paced_audio_waits_for_the_thirty_hz_update_when_due_between_steps() {
+    // Buffer 41 is due after 245 host steps, halfway through update 123.
+    let png = support::cart(
+        b"
+        n=0
+        function _init()
+            poke(0x3200,225,14)
+            poke(0x3241,2)
+        end
+        function _update()
+            n+=1
+            if n==123 then sfx(0,1) end
+        end
+        function _draw() end",
+    );
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&png), &[("pico_audio_clock", "paced")])
+            .unwrap();
+    host.run_frames(1 + 245).unwrap();
+    assert_eq!(host.audio.samples().len(), 87840);
+    let checkpoint = host.capture_state().unwrap();
+    host.run_frames(1).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!(samples.len(), 90036);
+    assert_eq!(
+        [87840, 87841, 87842, 87843, 87844, 87845].map(|i| samples[i].left),
+        [0, -125, -251, -377, -503, -629]
+    );
+    let mut branch =
+        TestHost::<Core>::load_with_options(Content::Bytes(&png), &[("pico_audio_clock", "paced")])
+            .unwrap();
+    branch.restore_state(&checkpoint).unwrap();
+    branch.run_frames(1).unwrap();
+    assert_eq!(branch.audio.samples(), &samples[87840..]);
+}
+
+#[test]
 fn cartridge_load_then_init_then_first_thirty_hz_draw() {
     let png = support::cart(b"function _init() cls(8) end function _draw() pset(1,0,7) end");
     let mut host = TestHost::<Core>::load(Content::Bytes(&png)).unwrap();

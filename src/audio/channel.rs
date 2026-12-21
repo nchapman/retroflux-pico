@@ -181,20 +181,26 @@ impl Cursor {
             match effect {
                 1 if discrete => {
                     // Interpolate semitones first, then adjacent table entries.
-                    // On child slides the last tick already uses the target
-                    // note, unlike slides on the outer cursor.
+                    // On later child slides the last tick already uses the
+                    // target. Opening slides use the outer cursor timing.
                     let t = if play.parent.is_some()
+                        && n != 0
                         && (ticks + 1).is_multiple_of(usize::from(speed))
                     {
                         1.0
                     } else {
                         t
                     };
-                    semitone = blend(f32::from(self.prev_key & 63), semitone, t);
+                    let from = if n == 0 { 24 } else { self.prev_key & 63 };
+                    semitone = blend(f32::from(from), semitone, t);
                     if plain {
                         voice.frequency = play.plain_pitch(semitone);
                     }
-                    voice.volume = blend(self.prev_volume, volume, t);
+                    // Note zero starts at C-2 and target volume even on a loop.
+                    // Later slides blend levels, including after a rest.
+                    if n != 0 {
+                        voice.volume = blend(self.prev_volume, volume, t);
+                    }
                 }
                 1 => {
                     voice.frequency = blend(hz(self.prev_key), voice.frequency, t);
@@ -363,7 +369,8 @@ impl Channel {
         self.main = Cursor {
             id: Some(id),
             position: position.max(0.0),
-            prev_key: 24,
+            // An offset starts without a previous key, not at C-2.
+            prev_key: if position == 0.0 { 24 } else { 0 },
             ..Cursor::default()
         };
         self.length = length;

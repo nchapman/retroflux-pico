@@ -19,9 +19,21 @@ pub(crate) const SAVE_SIZE: usize = 32 + 256;
 const VERSION: &[u8] = b"P8T2";
 const RAM_END: usize = 36 + 65536;
 
+// Legacy checkpoints always counted one step on the next update.
+#[derive(Clone, Copy, Serialize, Deserialize, Default)]
+enum PacedSteps {
+    Waiting = 0,
+    #[default]
+    Single = 1,
+    Pair = 2,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct State {
     frames: u64,
+    // Zero on the yield before _update; the following callback earns both steps.
+    #[serde(default)]
+    paced_steps: PacedSteps,
     vm: Option<Vm>,
     input: Input,
     timing: timing::Timing,
@@ -59,7 +71,8 @@ impl Machine {
         // One 2196-sample callback per twelve 183-sample ticks. Accumulate
         // half samples at 60 Hz, excluding the pre-cart BIOS step.
         let elapsed = self.state.frames.saturating_sub(1);
-        if (elapsed % 4392) * 735 % 4392 >= 735 || elapsed == 0 {
+        let earned = self.state.paced_steps as u64 * 735;
+        if (elapsed % 4392) * 735 % 4392 >= earned || elapsed == 0 {
             return None;
         }
         let mut buffer = [[0; 2]; 2196];
@@ -136,6 +149,15 @@ impl Machine {
         console.timing.pending = console.bus.cycles;
         #[cfg(feature = "profile")]
         crate::profile::step(console.sampled);
+        if self.paced {
+            state.paced_steps = if !console.sampled {
+                PacedSteps::Waiting
+            } else if matches!(state.paced_steps, PacedSteps::Waiting) {
+                PacedSteps::Pair
+            } else {
+                PacedSteps::Single
+            };
+        }
         state.frames = state.frames.wrapping_add(1);
         Ok(console.dirty)
     }

@@ -1085,6 +1085,88 @@ fn legacy_shared_channels_restore_music_on_the_music_bus() {
 }
 
 #[test]
+fn slide_at_an_offset_is_not_an_opening_slide() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 4].copy_from_slice(&[12, 0, 33, 24]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[4, 0, 0]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, ONE, ONE]);
+    let mut pcm = [[0; 2]; 916];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1, 64, 183, 184, 366, 733, 800].map(|i| pcm[i][0]),
+        [0, 0, 0, -35, -1142, 5215, 0]
+    );
+}
+
+#[test]
+fn custom_slide_on_loop_back_to_note_zero() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 4].copy_from_slice(&[33, 24, 12, 12]);
+    ram[SOUND + 65..SOUND + 70].copy_from_slice(&[4, 0, 2, 24, 142]);
+    ram[SOUND + 133] = 20;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    let mut pcm = [[0; 2]; 2301];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1, 549, 700, 1465, 1700, 2014, 2077, 2195, 2300].map(|i| pcm[i][0]),
+        [-137, 7578, -5504, -13698, -4250, 7961, 6574, 4104, 1211]
+    );
+}
+
+#[test]
+fn opening_slide_on_a_retriggered_custom_instrument() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[33, 24]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[4, 0, 0]);
+    ram[SOUND + 68..SOUND + 72].copy_from_slice(&[24, 142, 25, 142]);
+    ram[SOUND + 133] = 4;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    let mut pcm = [[0; 2]; 917];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1, 2, 16, 64, 183, 184, 366, 733, 800, 916].map(|i| pcm[i][0]),
+        [
+            -137, -260, -555, -324, -2961, -2523, 4021, 2628, 8656, -8180
+        ]
+    );
+}
+
+#[test]
+fn opening_slide_starts_at_full_note_volume_unlike_a_slide_after_a_rest() {
+    for (rest, expected) in [
+        (
+            0,
+            [
+                -137, -260, -555, 110, -324, -1936, -3398, -2961, -2523, -5515, 4021, 7578, -5504,
+            ],
+        ),
+        (1, [0, 0, 0, 0, 0, 0, 0, 0, -34, 1515, 2016, 3762, 2001]),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[12, 0]);
+        let start = SOUND + 2 * rest;
+        ram[start..start + 2].copy_from_slice(&[33, 24]);
+        ram[SOUND + 65..SOUND + 68].copy_from_slice(&[4, 0, 0]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let mut pcm = [[0; 2]; 1464];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 2, 16, 63, 64, 101, 182, 183, 184, 238, 366, 549, 700]
+                .map(|i| pcm[732 * rest + i][0]),
+            expected
+        );
+    }
+}
+
+#[test]
 fn desktop_noise_replacement_crossfades_at_the_callback_boundary() {
     let mut ram = square();
     ram[SOUND..SOUND + 2].copy_from_slice(&[161, 7]);
