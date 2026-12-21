@@ -4,6 +4,7 @@ Diagnostic only: align once at first sound, then compare two seconds exactly.
 Exit 0 for both matches, 1 for differences, 2 for capture/input errors.
 """
 import argparse
+import json
 from array import array
 import os
 from pathlib import Path
@@ -28,6 +29,18 @@ def route(case_id, case, steps):
     inputs, checksum = pico.read_inputs(cart, recording, steps)
     if checksum != case['checksum']:
         raise ValueError('recording differs from frozen route')
+    return path, cart, inputs, checksum
+
+
+def trial_route(folder, case_id, case, steps):
+    report = json.loads((folder / 'trial.json').read_text())
+    if not isinstance(report, dict) or report.get('case') != case_id:
+        raise ValueError('trial does not match selected case')
+    path = STANDARD / 'roms' / case['cart']
+    cart = path.read_bytes()
+    inputs, checksum = pico.read_inputs(cart, folder / 'route.rfr', steps)
+    if checksum != report.get('recording_checksum'):
+        raise ValueError('recording differs from trial')
     return path, cart, inputs, checksum
 
 
@@ -83,6 +96,7 @@ def compare(label, reference, other):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', default='pico-frogger')
+    parser.add_argument('--trial', type=Path, help='private visual trial instead of the frozen route')
     parser.add_argument('--steps', type=int, default=300, help='60 Hz input steps from boot')
     parser.add_argument('--binary', type=Path, default=pico.DEFAULT, help='trusted PICO-8 executable')
     parser.add_argument('--unpaced', action='store_true', help='use the original asynchronous dummy device')
@@ -94,7 +108,10 @@ def main():
     case = routes().get(args.case)
     if not case:
         parser.error('unknown gameplay case')
-    path, cart, inputs, checksum = route(args.case, case, args.steps)
+    if args.trial:
+        path, cart, inputs, checksum = trial_route(args.trial.resolve(), args.case, case, args.steps)
+    else:
+        path, cart, inputs, checksum = route(args.case, case, args.steps)
     print(f'{args.case}: {args.steps} steps, {checksum}')
     root = pico.PRIVATE / 'captures'
     root.mkdir(exist_ok=True, parents=True)
