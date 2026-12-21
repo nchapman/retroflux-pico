@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 from blake3 import blake3
@@ -13,6 +14,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ROOT / '.retroflux'
+PLAYER = 'e7e93cf1e5da31e4fd82eff9ac0d1eb75c49d50bf8a0ed31c4c13b7f2bc92819'
 DEFAULT = PRIVATE / 'reference/pico-8/PICO-8.app/Contents/MacOS/pico8'
 BUTTONS = ('left', 'right', 'up', 'down', 'b', 'a')
 CONVERT = b'''pico-8 cartridge // http://www.pico-8.com
@@ -47,11 +49,13 @@ def read_inputs(cart, recording, steps):
     def lab(action, *extra):
         return json.loads(subprocess.check_output([
             'sh', 'tools/lab.sh', 'recording', action, recording, '--json', *extra
-        ], cwd=ROOT))
+        ], cwd=ROOT, timeout=120))
 
     info = lab('info')
     if not info['verified'] or info['content_id'] != blake3(b'\x01' + cart).hexdigest():
         raise ValueError('recording does not match the supplied cartridge')
+    if steps is None:
+        steps = info['frames']
     if not 1 <= steps <= min(3600, info['frames']):
         raise ValueError('steps must fit the recording and the 3600-step capture limit')
     data = lab('inspect', '--frames', f'1-{steps}')
@@ -83,7 +87,38 @@ def run(binary, work, filename, timeout):
     return result.stdout.splitlines()
 
 
-def capture(binary, work, cart, inputs):
+def screen_hook(code):
+    start = b"if __rf_step==1 then extcmd('rec_frames') end"
+    end = b"extcmd('video',1)"
+    if code.count(start) != 1 or code.count(end) != 1:
+        raise ValueError('ambiguous screen capture wrapper')
+    # The last frame is captured separately by the completion branch.
+    return code.replace(start, b"if __rf_step!=1 then extcmd('screen',1) end").replace(end, b'')
+
+
+SHRINK_REVISION = 'c5e9977500f611742b933345b8224fb7be2ac382'
+
+
+def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False):
+    import compact_probe
+    tool = Path(os.environ.get('SHRINKO8', ''))
+    if not tool.is_absolute() or tool.name != 'shrinko8.py' or not tool.is_file():
+        raise ValueError('set SHRINKO8 to the trusted shrinko8.py path')
+    git = ['git', '-C', tool.parent]
+    if (subprocess.check_output(git + ['rev-parse', 'HEAD']).decode().strip() != SHRINK_REVISION
+            or subprocess.check_output(git + ['status', '--porcelain'])):
+        raise ValueError('expected clean pinned Shrinko8 checkout')
+    code = compact_probe.instrument(cart, inputs, stride, audio, screens=screens)
+    original, result = work / 'before.p8', work / 'compact.p8'
+    original.write_bytes(code)
+    # Do not pass model credentials to external helpers or log private source.
+    subprocess.run([sys.executable, '-B', tool, original, result, '--minify-safe-only',
+                    '--no-minify-rename', '--focus-tokens'], cwd=work, check=True, timeout=30,
+                   env={'PATH': '/usr/bin:/bin', 'HOME': str(work / 'home')}, capture_output=True)
+    return result.read_bytes()
+
+
+def capture(binary, work, cart, inputs, *, screens=False, compact=None):
     (work/'home').mkdir()
     (work/'out').mkdir()
     (work/'game.p8.png').write_bytes(cart)
@@ -91,7 +126,13 @@ def capture(binary, work, cart, inputs):
     if b'retroflux:converted' not in run(binary, work, 'convert.p8', 15):
         raise ValueError('PICO-8 could not convert the PNG cartridge')
     source = (work/'game.p8').read_bytes()
-    (work/'probe.p8').write_bytes(instrument(source, inputs))
+    if compact:
+        probe = compact_copy(work, source, inputs, compact, screens=screens)
+    else:
+        probe = instrument(source, inputs)
+        if screens:
+            probe = screen_hook(probe)
+    (work/'probe.p8').write_bytes(probe)
     lines = run(binary, work, 'probe.p8', 30 + len(inputs) / 60)
     for stride in (1, 2):
         if f'retroflux:complete:{stride}'.encode() in lines:
@@ -106,6 +147,8 @@ def frame_hashes(path, expected):
             raise ValueError(f'expected {expected} frames at 128x128; got {image.n_frames} at {image.size}')
         for i in range(expected):
             image.seek(i)
+            if image.size != (128, 128):
+                raise ValueError(f'unexpected scale at frame {i + 1}')
             hashes.append(hashlib.sha256(image.convert('RGB').tobytes()).hexdigest())
     return hashes
 

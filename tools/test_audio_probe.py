@@ -102,6 +102,27 @@ class AudioProbeTests(unittest.TestCase):
             with self.subTest(size=len(raw)), self.assertRaises(ValueError):
                 aligned(raw)
 
+    def test_full_paced_window_requires_every_sample_and_stable_repeats(self):
+        silence = bytes(2 * audio_clock.BUFFER)
+        changed = silence[:-2] + b'\x01\x00'
+        with redirect_stdout(StringIO()) as output:
+            reference = game_audio.full_reference(silence, silence, 6)
+            self.assertTrue(game_audio.full_match(reference, silence))
+            self.assertFalse(game_audio.full_match(reference, changed))
+            self.assertFalse(game_audio.full_match(reference, silence[:-2]))
+            with self.assertRaisesRegex(ValueError, 'unstable'):
+                game_audio.full_reference(silence, changed, 6)
+            with self.assertRaisesRegex(ValueError, 'expected'):
+                game_audio.full_reference(silence, silence, 12)
+        self.assertIn('raw sample 2195', output.getvalue())
+
+    def test_onset_diagnostic_cannot_turn_a_late_attack_into_a_match(self):
+        samples = struct.pack('<hhh', 0, 1, 2)
+        with redirect_stdout(StringIO()) as output:
+            self.assertFalse(game_audio.full_match(game_audio.samples_from(samples),
+                                                   struct.pack('<hhh', 1, 2, 3)))
+        self.assertIn('onset diagnostic only: 2/2 exact', output.getvalue())
+
     def test_game_window_compares_internal_silence_without_realigning(self):
         raw = struct.pack('<h', -5) + bytes(2 * (game_audio.LENGTH - 1))
         with redirect_stdout(StringIO()) as output:

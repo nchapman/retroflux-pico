@@ -9,9 +9,8 @@ import sys
 from audio_probe import CASES
 from game_audio import route
 from game_inputs import routes
-from pico8_capture import DEFAULT, ROOT
+from pico8_capture import DEFAULT, PLAYER, ROOT
 
-PLAYER = 'e7e93cf1e5da31e4fd82eff9ac0d1eb75c49d50bf8a0ed31c4c13b7f2bc92819'
 PILOT = 'pico-frogger'
 STEPS = 300
 

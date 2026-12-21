@@ -1,0 +1,39 @@
+"""ROM-free checks for the reviewed gameplay gate."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import gameplay
+
+
+class GameplayTests(unittest.TestCase):
+    def test_stalled_channel_is_blocked_not_a_difference(self):
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('capture', 1200)):
+            self.assertEqual(gameplay.run('game_audio.py', Path('trial')), 'blocked')
+
+    def test_event_must_be_visible_and_bound_to_the_same_recording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            trial = dict(recording_checksum='verified', rgb_sha256=['first', 'last'])
+            (folder / 'trial.json').write_text(json.dumps(trial))
+            event = dict(recording_checksum='verified', frame=2, event='First jump')
+            path = folder / 'event.json'
+            path.write_text(json.dumps(event))
+            self.assertEqual(gameplay.reviewed(folder), (trial, event))
+            for change in ({'frame': 0}, {'frame': 3}, {'frame': True}, {'event': ' '},
+                           {'recording_checksum': 'other'}):
+                path.write_text(json.dumps(event | change))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    gameplay.reviewed(folder)
+
+    def test_observable_matches_do_not_fill_in_missing_coverage(self):
+        trial = dict(steps_per_update=1)
+        self.assertEqual(gameplay.status('matched', 'matched', trial), 'matched')
+        for other in ({'steps_per_update': 2}, {'compact': 1}):
+            self.assertEqual(gameplay.status('matched', 'matched', trial | other), 'blocked')
+        self.assertEqual(gameplay.status('matched', 'blocked', trial), 'blocked')
+        self.assertEqual(gameplay.status('differing', 'blocked', trial), 'differing')
+        self.assertEqual(gameplay.status('matched', 'differing', trial), 'differing')

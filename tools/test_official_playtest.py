@@ -2,10 +2,13 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from blake3 import blake3
+
+from PIL import Image
 
 import game_audio
 import official_playtest as play
@@ -64,6 +67,34 @@ class PlaytestTests(unittest.TestCase):
             self.assertEqual(replay, pads.hex().encode())
             self.assertEqual(checksum, actual)
             self.assertEqual(len(bytes.fromhex(actual)), len(blake3().digest()))
+
+    def test_prefix_requires_the_same_buttons_and_fresh_visual_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            checksum = play.save_inputs(work, b'original', b'\x04\x04')
+            args = SimpleNamespace(case='demo', choice=['up', 'idle'], prefix=work, hold=2,
+                                   decisions=1, screens=False, compact=None)
+            report = dict(case='demo', choices=args.choice, moves=['up'], hold=2, model=play.MODEL,
+                          player_sha256=play.PLAYER, recording_checksum=checksum, steps_per_update=2,
+                          rgb_sha256=['first'])
+            (work / 'trial.json').write_text(json.dumps(report))
+            with patch.object(play.pico, 'capture', side_effect=AssertionError('unexpected capture')):
+                args.choice = ['down', 'idle']
+                with self.assertRaisesRegex(ValueError, 'incompatible'):
+                    play.prefix(args, b'original', work)
+            args.choice = report['choices']
+
+            def capture(binary, folder, cart, inputs, **options):
+                self.assertEqual(inputs, b'0404')
+                (folder / 'out').mkdir()
+                image = Image.new('RGB', (128, 128))
+                for ext in ('gif', 'png'):
+                    image.save(folder / 'out' / f'probe_0.{ext}')
+                return 2
+
+            with patch.object(play.pico, 'capture', capture):
+                with self.assertRaisesRegex(ValueError, 'replay changed'):
+                    play.prefix(args, b'original', work)
 
     def test_audio_replay_checks_trial_identity(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(game_audio, 'STANDARD', Path(tmp)):

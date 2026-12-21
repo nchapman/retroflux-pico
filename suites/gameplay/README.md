@@ -52,3 +52,45 @@ by the playtester to `python -B tools/game_audio.py --case pico-frogger
 --steps 360 --trial "$TRIAL"`. This requires no model. Set the case and step
 count to match the trial; `--steps` controls replay length, not the two-second
 comparison window.
+
+## Check full Glimmer recordings
+
+```sh
+python -B tools/game_video.py --trial "$TRIAL"
+python -B tools/game_audio.py --trial "$TRIAL" --case pico-frogger --full
+```
+
+`--full` reads the recording length from Lab. It checks the expected number of
+complete 2,196-sample callbacks, compares two independent official recordings
+from raw sample zero, then compares every SDK sample. A different onset may
+also print a diagnostic after alignment but **cannot** pass the raw comparison.
+An unstable reference is blocked. The video command checks the selected moves,
+recording, player pin and saved RGB hashes before comparing all RGB565 pixels
+through the last observed frame. At 30 Hz only the end of each input pair is
+observable. No comparison infers physical input timing or missing frames.
+
+Use `--screens` when generating trials to capture numbered PNGs at update
+boundaries instead of GIF flips. `review.tiff` stores one lossless page per
+observation, including duplicates. A GIF can omit skipped draws and differ in
+palette from PNGs. Keep conflicting evidence; never choose a capture by how
+well it matches the SDK. `--prefix "$TRIAL"` extends a trial after independently
+replaying its inputs. Keep the same choices, hold, case and capture settings;
+`--decisions` counts additional moves. This writes a new directory.
+
+Near the token limit, optional `--compact 1` (60 Hz) or `--compact 2` (30 Hz)
+requires `SHRINKO8` pointing to `shrinko8.py` in a clean, trusted checkout of
+`c5e9977500f611742b933345b8224fb7be2ac382`. This minifies the private
+instrumented copy only. It assumes a stable named update, direct standalone
+`flip()` calls and default button repeat settings; its audio clock runs at the
+next input boundary rather than immediately after the update. These are
+**diagnostics**, not proof of controller parity. The same tool is needed to
+recapture compact audio. The SDK always loads the original PNG.
+
+After visual review put `event.json` next to `trial.json` with a one-based
+`frame`, a description in `event` and the same `recording_checksum`. Run
+`python -B tools/gameplay.py "$TRIAL" "$OTHER_TRIAL"` with one reviewed
+folder per game. This needs the licensed player, private font, installed
+inputs and Lab, not a model. It reports missing games, partial observations
+and compact-only matches as blocked. Any measured mismatch takes precedence
+in the per-game total. Replay commands and checksums are printed per game.
+Lifecycle, storage and cross-adapter checks are separate requirements.

@@ -74,16 +74,20 @@ def drive(output, fifo, steps):
     raise ValueError('missing audio clock completion')
 
 
-def record_paced(binary, work, code, steps):
+def record_paced(binary, work, code, steps, *, compact=False):
     if sys.platform != 'darwin':
         raise ValueError('paced capture requires the macOS desktop player')
     home = work / 'home'
     home.mkdir(parents=True)
     tick = b'__rf_step+=__rf_stride'
-    if code.count(tick) != 1 or MARK in code:
-        raise ValueError('ambiguous audio clock instrumentation')
-    (work / 'probe.p8').write_bytes(code.replace(
-        tick, tick + b'\n printh("retroflux:clock:"..(__rf_step-1))'))
+    if compact:
+        if code.count(MARK) != 1 or code.count(DONE) != 1:
+            raise ValueError('missing or ambiguous compact clock instrumentation')
+    else:
+        if code.count(tick) != 1 or MARK in code:
+            raise ValueError('ambiguous audio clock instrumentation')
+        code = code.replace(tick, tick + b'\n printh("retroflux:clock:"..(__rf_step-1))')
+    (work / 'probe.p8').write_bytes(code)
     pipe = work / 'audio.fifo'
     os.mkfifo(pipe, 0o600)
     command = [binary, '-home', home, '-root_path', work, '-desktop', work,
