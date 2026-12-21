@@ -2,11 +2,15 @@
 //! arm64 reference's rounding in interpolation and filter feedback.
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub(super) struct Noise(u32);
+pub(super) struct Noise(u32, #[cfg(feature = "pico8-027")] pub super::noise::Stream);
 
 impl Default for Noise {
     fn default() -> Self {
-        Self(1)
+        Self(
+            1,
+            #[cfg(feature = "pico8-027")]
+            super::noise::Stream::default(),
+        )
     }
 }
 
@@ -39,7 +43,10 @@ pub(super) struct Voice {
     secondary: u16,
     #[cfg(feature = "pico8-027")]
     #[serde(default)]
-    noise_clock: u16,
+    delta: u16,
+    #[cfg(feature = "pico8-027")]
+    #[serde(default)]
+    pub console_noise: bool,
     noise_phase: f32,
     noise_value: f32,
 }
@@ -56,8 +63,6 @@ impl Voice {
             noise_value: self.noise_value,
             #[cfg(feature = "pico8-027")]
             secondary: self.secondary,
-            #[cfg(feature = "pico8-027")]
-            noise_clock: if restart { 0 } else { self.noise_clock },
             ..Self::default()
         }
     }
@@ -73,7 +78,10 @@ impl Voice {
             self.phase = (self.phase + f32::from(delta) / 65536.0).fract();
             #[cfg(feature = "pico8-027")]
             {
-                self.secondary = if self.instrument == 7 {
+                self.delta = delta;
+                self.secondary = if self.console_noise {
+                    self.secondary
+                } else if self.instrument == 7 {
                     self.secondary
                         .wrapping_add((u32::from(delta) * 127 / 128) as u16)
                 } else {
@@ -81,10 +89,6 @@ impl Voice {
                 };
             }
         } else {
-            #[cfg(feature = "pico8-027")]
-            if self.instrument == 6 {
-                self.noise_clock = self.noise_clock.wrapping_add((step * 65536.0) as u16);
-            }
             self.phase += step as f32;
         }
     }
@@ -92,16 +96,31 @@ impl Voice {
     #[inline]
     #[cfg(feature = "pico8-027")]
     pub fn noise_tick(&mut self) {
-        // Noise latches the phase at the start of each 183-sample tick.
-        // This clock is separate from the floating-point noise filter.
-        self.secondary = self.noise_clock;
+        // A following phaser hears the start of the last noise tick.
+        self.secondary = (self.phase * 65536.0) as u16;
+    }
+
+    #[cfg(feature = "pico8-027")]
+    pub fn delta(&self) -> u16 {
+        self.delta
+    }
+
+    pub fn console_noise(&self) -> bool {
+        #[cfg(feature = "pico8-027")]
+        {
+            self.console_noise
+        }
+        #[cfg(not(feature = "pico8-027"))]
+        {
+            false
+        }
     }
 
     pub fn plain(&self) -> bool {
         cfg!(feature = "pico8-027")
             && self.filters == 0
             && !self.custom
-            && matches!(self.instrument, 0..=5 | 7)
+            && (matches!(self.instrument, 0..=5 | 7) || self.console_noise())
     }
 
     // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
@@ -135,6 +154,9 @@ impl Voice {
     }
 
     pub fn changed(&self, old: &Self) -> bool {
+        if self.console_noise() && old.console_noise() {
+            return false;
+        }
         if self.plain() && old.plain() {
             return self.instrument != old.instrument
                 || self.volume != old.volume

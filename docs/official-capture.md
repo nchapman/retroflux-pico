@@ -99,7 +99,7 @@ sound beyond the comparison window are errors.
 
 Two official runs agreed on all 46,848 samples after alignment. The experimental
 `pico8-027` profile matched every sample for triangle, tilted triangle, saw,
-square, pulse, organ and phaser. Noise still differs from its first sample.
+square, pulse, organ, noise and phaser.
 The [sequence probe](../examples/audio-sequence.p8) tests three more cases,
 each with the same window length. Pass the matching `--case` on replay:
 
@@ -132,8 +132,27 @@ the recording. At volume 1 all 30,464 such samples were multiples of 15.
 Even and odd samples behaved differently: at volume 7, 14,133 of 15,104
 even indices with tick offset ≥65 matched the preceding sample clamped to
 [−10,080, 9,975], versus only 83 odd indices. Indices start at zero at onset.
-These are measurements, not a noise generator model. The random sequence
-and the exceptions to the paired-sample behavior remain unexplained.
+The [noise model](../src/audio/noise.rs) was fitted to these WAVs. At low
+volume, ordinary steps at multiple pitches constrain the same random draw
+modulo eight times the pitch step plus 1,120. The inferred sequence follows
+the guest generator's rotate-and-add recurrence, with its own initial state.
+The walk clamps **before** adding a step every other sample. The exceptions
+repeat at fixed oscillator phases: plotting their positions modulo 2,048
+samples across pitches revealed a quadratic phase test for an additional,
+volume-dependent draw. High keys attenuate before narrowing to signed 16-bit
+PCM. Loud bursts can wrap before reaching the pair compressor.
+
+The first draw occurs at zero gain. Each subsequent tick consumes the new
+voice's 183 samples before the outgoing voice's 64-sample crossfade, even
+for identical notes. Rendering these as two interleaved streams diverges at
+the first boundary. An initial rest didn't change the aligned attack, and
+extending an internal rest by eight ticks didn't change the resumed passage.
+
+Scope: single unfiltered noise on channel 1. Channels 2 and 3 reproduced the
+same sustained key-33 recording; channel 0 differed at aligned sample 3
+(the startup phase also affects periodic waves). Simultaneous noise voices,
+custom instruments, pitch changes and arbitrary interruptions aren't verified
+by the instrument probe.
 
 ### Frozen gameplay audio pilot
 

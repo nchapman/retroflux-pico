@@ -101,6 +101,8 @@ fn console_pitch(note: f32) -> f32 {
 
 struct Playback {
     pitch: f32,
+    #[cfg(feature = "pico8-027")]
+    child: bool,
     length: f64,
     music: bool,
     release: bool,
@@ -135,6 +137,11 @@ impl Cursor {
             voice.custom = hi & 128 != 0;
             voice.filters = sound.0[64];
             voice.music = play.music;
+            #[cfg(feature = "pico8-027")]
+            {
+                voice.console_noise =
+                    voice.instrument == 6 && !voice.custom && voice.filters == 0 && !play.child;
+            }
             let plain = voice.plain();
             voice.frequency = pitch(key, plain) * play.pitch;
             let ticks = (pos * f64::from(speed) + 1e-7) as usize;
@@ -183,9 +190,9 @@ impl Cursor {
                 voice.frequency *= 0.5;
             }
             #[cfg(feature = "pico8-027")]
-            if voice.instrument == 6 {
-                let ticks = pos * f64::from(speed);
-                if (ticks - ticks.round()).abs() < 1e-7 {
+            if voice.console_noise() {
+                let tick = pos * f64::from(speed);
+                if (tick - tick.round()).abs() < 1e-7 {
                     voice.noise_tick();
                 }
             }
@@ -270,6 +277,9 @@ pub(super) struct Channel {
     tail: Voice,
     fade: f32,
     effects: Effects,
+    #[cfg(feature = "pico8-027")]
+    #[serde(default)]
+    noise_buffer: super::noise::Buffer,
 }
 
 impl Channel {
@@ -305,6 +315,8 @@ impl Channel {
         let before = self.main.position;
         let play = Playback {
             pitch: 1.0,
+            #[cfg(feature = "pico8-027")]
+            child: false,
             length: self.length,
             music: self.music,
             release: self.release,
@@ -334,6 +346,8 @@ impl Channel {
         let gain = voice.volume;
         let child = Playback {
             pitch: voice.frequency / hz(24),
+            #[cfg(feature = "pico8-027")]
+            child: true,
             length: 0.0,
             music: false,
             release: false,
@@ -365,6 +379,39 @@ impl Channel {
         self.effects.skip(samples);
     }
 
+    #[cfg(feature = "pico8-027")]
+    fn noise_sample(
+        &mut self,
+        ram: &[u8],
+        control: &Controls,
+        noise: &mut Noise,
+        voice: &Voice,
+        gain: f32,
+    ) -> f32 {
+        if !self.voice.console_noise() {
+            let phase = ((voice.phase * 65536.0) as u16).wrapping_sub(voice.delta());
+            self.noise_buffer.start(&mut noise.1, voice, phase);
+        } else if self.noise_buffer.empty() {
+            // A tick starts one sample before its first nonzero attack gain.
+            // Preview the next note without advancing the visible cursor.
+            let mut following = voice.silent();
+            self.main.clone().advance(
+                ram,
+                &mut following,
+                control,
+                Playback {
+                    pitch: 1.0,
+                    child: false,
+                    length: self.length,
+                    music: self.music,
+                    release: self.release,
+                },
+            );
+            self.noise_buffer.boundary(&mut noise.1, voice, &following);
+        }
+        self.noise_buffer.output(voice.music, gain)
+    }
+
     pub fn sample(
         &mut self,
         ram: &[u8],
@@ -380,7 +427,13 @@ impl Channel {
                 self.resume(ram, music.tick);
             }
             if self.play(ram, control, &mut next) {
-                signal = next.output(noise, music.gain);
+                #[cfg(feature = "pico8-027")]
+                if next.console_noise() {
+                    signal = self.noise_sample(ram, control, noise, &next, music.gain);
+                }
+                if !next.console_noise() {
+                    signal = next.output(noise, music.gain);
+                }
             }
         }
         if next.changed(&self.voice) {
@@ -398,7 +451,19 @@ impl Channel {
                 self.fade -= 1.0 / 64.0;
             }
             self.tail.advance(control.dt);
-            signal = blend(signal, self.tail.output(noise, music.gain), self.fade);
+            let outgoing = if self.tail.console_noise() {
+                #[cfg(feature = "pico8-027")]
+                {
+                    self.noise_buffer.output(self.tail.music, music.gain)
+                }
+                #[cfg(not(feature = "pico8-027"))]
+                {
+                    unreachable!()
+                }
+            } else {
+                self.tail.output(noise, music.gain)
+            };
+            signal = blend(signal, outgoing, self.fade);
             for (send, old) in sends.iter_mut().zip(self.tail.sends()) {
                 *send = blend(*send, old, self.fade);
             }
@@ -411,6 +476,14 @@ impl Channel {
                 *send = 1.0;
             }
         }
-        control.pcm(self.effects.process(signal, sends))
+        let filtered = self.effects.process(signal, sends);
+        if control.distort == 0
+            && (self.voice.console_noise() || (self.fade > 0.0 && self.tail.console_noise()))
+        {
+            // The noise voice has already narrowed to signed PCM. Leave
+            // its full range intact for the pair compressor.
+            return (filtered * 32768.0) as i16 as i32;
+        }
+        control.pcm(filtered)
     }
 }

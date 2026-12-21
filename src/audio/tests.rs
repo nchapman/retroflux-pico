@@ -35,6 +35,12 @@ fn official_plain_notes_match_attack_pitch_and_release() {
     // relative to the first nonzero sample of a 0.2.7 audio_rec WAV.
     for (instrument, expected) in [
         (
+            6,
+            [
+                41, -193, -3937, -3839, -5145, -5145, -10080, 27, -16485, -9922, -157, 0,
+            ],
+        ),
+        (
             7,
             [
                 -231, -423, 6228, 6104, 1470, 2752, -15456, 8569, 4625, 3288, -115, 0,
@@ -292,6 +298,51 @@ fn square_wave_attack_detune_and_filter_history() {
         checkpoints(&ram),
         [21, -473, -429, -780, 1224, 3407, 129, -2238]
     );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_noise_pitch_impulses_and_tick_crossfades() {
+    for (key, expected) in [
+        (
+            0,
+            [
+                13, 36, -147, -2490, -7560, -10920, -4305, -3141, -287, -6318, 4410, -5161,
+            ],
+        ),
+        (
+            33,
+            [
+                41, -193, 374, 1570, -5145, -13440, 6510, 7133, 2659, 1873, 24576, 27,
+            ],
+        ),
+        (
+            45,
+            [
+                -177, -285, 196, 216, 23520, 24595, -2625, 13799, 24358, -7871, 3885, -9282,
+            ],
+        ),
+        (
+            63,
+            [
+                -188, 308, 1221, -1531, 24588, -21941, -9198, 24633, -8574, 8893, -19929, 4148,
+            ],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[key | 128, 15]);
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let pcm = audio.render(&ram);
+        assert_eq!(
+            [0, 1, 5, 32, 63, 93, 182, 183, 245, 366, 513, 734].map(|i| pcm[i][0]),
+            expected,
+            "key {key}"
+        );
+        let mut restored: Audio =
+            serde_json::from_slice(&serde_json::to_vec(&audio).unwrap()).unwrap();
+        assert_eq!(restored.render(&ram), audio.render(&ram));
+    }
 }
 
 #[test]

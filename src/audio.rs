@@ -2,6 +2,8 @@
 //! Zepto-8 playback, synth and filters (Sam Hocevar, 2016–2024, WTFPL 2).
 //! See NOTICE-FAKE-08. The host drains one block every other 60 Hz frame.
 mod channel;
+#[cfg(feature = "pico8-027")]
+mod noise;
 mod synth;
 #[cfg(test)]
 mod tests;
