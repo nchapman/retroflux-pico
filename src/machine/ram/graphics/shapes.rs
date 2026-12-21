@@ -166,10 +166,7 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
     }
 
-    // Rounded rectangles supply a corner radius and dimensions. Ovals
-    // instead use two inclusive endpoints, which may arrive in either order.
-    pub(super) fn curved(&mut self, a: &Args<'_>, filled: bool, corner: Option<i32>) {
-        let color_index = if corner.is_some() { 5 } else { 4 };
+    fn curved_pen(&mut self, a: &Args<'_>, color_index: usize, filled: bool) -> (u8, bool) {
         let pen = self.choose_pen(a, color_index);
         let color = a.int(color_index);
         let flags = self.ram.0[0x5f34];
@@ -180,6 +177,14 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             self.write(0x5f33, mode & 7);
         }
         let inverted = filled && flags & 2 != 0 && color & 0x1800 == 0x1800;
+        (pen, inverted)
+    }
+
+    // Rounded rectangles supply a corner radius and dimensions. Ovals
+    // instead use two inclusive endpoints, which may arrive in either order.
+    pub(super) fn curved(&mut self, a: &Args<'_>, filled: bool, corner: Option<i32>) {
+        let color_index = if corner.is_some() { 5 } else { 4 };
+        let (pen, inverted) = self.curved_pen(a, color_index, filled);
         let (x, y, u, v) = (a.int(0), a.int(1), a.int(2), a.int(3));
         let (x, y, w, h) = if corner.is_some() {
             (x, y, u, v)
@@ -235,13 +240,12 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if a.0.len() < 2 {
             return;
         }
-        let pen = self.choose_pen(a, 3);
+        let (pen, inverted) = self.curved_pen(a, 3, filled);
         let (cx, cy, radius) = (a.int(0), a.int(1), a.or(2, 4));
         let [l, t, r, b] = self.ram.viewport();
         if l > r || t >= b {
             return;
         }
-        let inverted = filled && self.ram.0[0x5f34] & 2 != 0;
         if !inverted
             && (radius < 0
                 || cx + radius < l

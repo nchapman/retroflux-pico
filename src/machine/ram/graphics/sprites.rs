@@ -337,6 +337,9 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         } else {
             (x0, dx, y0, dy, l, r - 1)
         };
+        if start.min(start + major) > hi || start.max(start + major) < lo {
+            return;
+        }
         let first = start.clamp(lo, hi);
         let last = (start + major).clamp(lo, hi);
         let mut uv = [a.0[4], a.0[5]];
@@ -357,12 +360,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             }
             advance = 1;
             let u = first + n * major.signum();
-            let v = if n == 0 || dx == 0 {
-                if steep {
-                    minor.clamp(l, r - 1)
-                } else {
-                    minor.clamp(t, b - 1)
-                }
+            let v = if change == 0 {
+                minor
             } else {
                 (minor as f32 + (u - start) as f32 / major as f32 * change as f32) as i32
             };

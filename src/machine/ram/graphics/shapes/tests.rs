@@ -118,6 +118,41 @@ fn filled_rows_match_point_paint_and_nibble_store_order() {
 }
 
 #[test]
+fn circle_inversion_requires_enabled_extended_ink_and_both_color_bits() {
+    for (flags, color, outside, center) in [
+        (2, 11, 2, 11),
+        (2, 0x080b, 2, 11),
+        (2, 0x100b, 2, 11),
+        (1, 0x180b, 2, 11),
+        (2, 0x180b, 11, 2),
+    ] {
+        let mut ram = Ram::new(&[]);
+        ram.0[0x5f34] = flags;
+        let mut bus = ram.bus(|_, _, _| {});
+        bus.graphics("cls", &[fixed(2)]).unwrap();
+        bus.graphics("circfill", &[20, 20, 4, color].map(fixed))
+            .unwrap();
+        assert_eq!(ram.nibble(ram.screen(), 0, 0), Some(outside));
+        assert_eq!(ram.nibble(ram.screen(), 20, 20), Some(center));
+    }
+}
+
+#[test]
+fn extended_circle_ink_updates_the_pattern_even_for_outlines() {
+    for name in ["circ", "circfill"] {
+        let mut ram = Ram::new(&[]);
+        ram.0[0x5f34] = 3;
+        ram.bus(|_, _, _| {})
+            .graphics(name, &[fixed(20), fixed(20), fixed(4), 0x192b_5555])
+            .unwrap();
+        assert_eq!(&ram.0[0x5f31..=0x5f33], &[0x55, 0x55, 1]);
+        let outside = if name == "circfill" { 11 } else { 0 };
+        assert_eq!(ram.nibble(ram.screen(), 0, 0), Some(outside));
+        assert_eq!(ram.nibble(ram.screen(), 1, 0), Some(0));
+    }
+}
+
+#[test]
 fn tiny_filled_circles_and_their_inverse_cover_complementary_rows() {
     for radius in [0, 1] {
         for inverted in [false, true] {
@@ -125,7 +160,7 @@ fn tiny_filled_circles_and_their_inverse_cover_complementary_rows() {
             ram.0[0x5f34] = if inverted { 2 } else { 0 };
             let mut bus = ram.bus(|_, _, _| {});
             bus.graphics("clip", &[0, 0, 7, 7].map(fixed)).unwrap();
-            bus.graphics("circfill", &[3, 3, radius, 7].map(fixed))
+            bus.graphics("circfill", &[3, 3, radius, 0x1807].map(fixed))
                 .unwrap();
             for y in 0i32..7 {
                 for x in 0i32..7 {
@@ -146,7 +181,7 @@ fn inverted_circle_excludes_only_pixels_inside_each_scan_width() {
         ram.0[0x5f34] = 2;
         let mut bus = ram.bus(|_, _, _| {});
         bus.graphics("clip", &[1, 0, 14, 16].map(fixed)).unwrap();
-        bus.graphics("circfill", &[center, 7, 5, 7].map(fixed))
+        bus.graphics("circfill", &[center, 7, 5, 0x1807].map(fixed))
             .unwrap();
         for y in 0..16 {
             for x in 0..16 {

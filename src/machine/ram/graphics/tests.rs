@@ -326,6 +326,21 @@ fn fractional_sprite_mirrored_stretch_and_masked_writes() {
 }
 
 #[test]
+fn textured_lines_do_not_project_outside_samples_onto_clip_edges() {
+    let mut r = Ram::new(&[]);
+    call(&mut r, "mset", &[0, 0, 1]);
+    call(&mut r, "sset", &[8, 0, 7]);
+    call(&mut r, "clip", &[0, 0, 8, 8]);
+    for [x0, y0, x1, y1] in [[9, 3, 13, 3], [-5, 3, -2, 3], [3, -1, 6, -1], [3, 8, 6, 8]] {
+        call(&mut r, "tline", &[x0, y0, x1, y1, 0, 0, 0, 0]);
+    }
+    assert!(r.0[0x6000..0x8000].iter().all(|&b| b == 0));
+    call(&mut r, "tline", &[1, -1, 4, 2, 0, 0, 0, 0]);
+    assert_eq!(call(&mut r, "pget", &[1, 0]), [0]);
+    assert_eq!(call(&mut r, "pget", &[2, 0]), [7]);
+}
+
+#[test]
 fn textured_line_advances_across_clip_and_wraps() {
     let mut r = Ram::new(&[]);
     call(&mut r, "mset", &[0, 0, 1]);

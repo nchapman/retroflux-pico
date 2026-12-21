@@ -18,6 +18,10 @@ pub(super) enum Object {
 pub(super) struct Table {
     array: Vec<Value>,
     fields: Vec<(Value, Value)>,
+    // next(t, key) may resume after removing key, even across a yield.
+    // These are weak cursor identities, not references to live guest objects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<(Value, usize)>,
     // Keep iteration and snapshot order independent of the lookup index.
     // Store positions, not cloned keys or references into a movable Vec.
     #[serde(skip)]
@@ -60,6 +64,8 @@ impl Table {
     }
 
     fn insert(&mut self, key: Value, value: Value) {
+        // Adding new fields invalidates an in-progress traversal.
+        self.removed.clear();
         if let Some(sorted) = self.sorted.get_mut() {
             let at = sorted.partition_point(|&i| self.fields[i].0 < key);
             sorted.insert(at, self.fields.len());
@@ -70,7 +76,19 @@ impl Table {
     fn replace(&mut self, i: usize, value: Value) {
         if value == Value::Nil {
             self.sorted.take();
-            self.fields.remove(i);
+            let (key, _) = self.fields.remove(i);
+            if self.fields.is_empty() {
+                self.removed.clear();
+                return;
+            }
+            for (_, cursor) in &mut self.removed {
+                if *cursor > i {
+                    *cursor -= 1;
+                }
+            }
+            if i < self.fields.len() {
+                self.removed.push((key, i));
+            }
         } else {
             self.fields[i].1 = value;
         }
@@ -195,8 +213,10 @@ impl Table {
         }
         let field = if first.is_some() {
             0
+        } else if let Some(i) = self.position(key) {
+            i + 1
         } else {
-            self.position(key).map_or(self.fields.len(), |i| i + 1)
+            self.removed.iter().rev().find(|(k, _)| k == key)?.1
         };
         self.fields.get(field).cloned()
     }
@@ -677,6 +697,7 @@ impl Vm {
         }
         let mut seen = Handles::default();
         let mut pending = vec![0];
+        let mut weak = Vec::new();
         trace_frames(&self.frames, &mut pending);
         pending.extend(self.resumes.iter().map(|r| r.0));
         let mut bytes = 0;
@@ -696,6 +717,12 @@ impl Vm {
                     for v in &t.array {
                         bytes += trace(v, &mut pending);
                     }
+                    if !t.removed.is_empty() {
+                        weak.push(id);
+                    }
+                    for (key, _) in &t.removed {
+                        bytes += 32 + key.bytes_len();
+                    }
                     for (k, v) in &t.fields {
                         bytes += trace(k, &mut pending) + trace(v, &mut pending);
                     }
@@ -707,6 +734,15 @@ impl Vm {
             }
             if bytes > 16 * 1024 * 1024 {
                 return Err("guest data limit".into());
+            }
+        }
+        // A recycled handle must never resume a previous object's traversal.
+        for id in weak {
+            if let Object::Table(t) = &mut self.objects[id] {
+                t.removed.retain(|(key, _)| match key {
+                    Value::Table(k) | Value::Function(k) | Value::Thread(k) => seen.contains(*k),
+                    _ => true,
+                });
             }
         }
         self.free.sweep(seen, &mut self.objects);

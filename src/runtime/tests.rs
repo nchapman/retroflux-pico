@@ -446,6 +446,59 @@ fn numeric_constant_indices_match_ordinary_loads_with_holes_and_metatables() {
 }
 
 #[test]
+fn pairs_can_remove_the_current_field_without_ending_iteration() {
+    let program = Program::compile(
+        br#"
+        local t={}
+        for i=1,6 do t[{}]=i end
+        local total=0
+        for k,v in pairs(t) do
+            total+=v
+            t[k]=nil
+        end
+        printh(total,next(t)==nil)
+        local u={a=1,b=2,c=3}
+        local n=0
+        for k in pairs(u) do u[k]=nil n+=1 end
+        printh(n,next(u)==nil)
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&program).0,
+        [21, 3].map(|n| vec![Value::int(n), Value::Bool(true)])
+    );
+}
+
+#[test]
+fn deleted_field_cursor_survives_other_removals_and_restore() {
+    let program = Program::compile(
+        br#"
+        local t={}
+        for i=1,5 do t[{}]=i end
+        local first=next(t)
+        local second=next(t,first)
+        local third=next(t,second)
+        local fourth=next(t,third)
+        t[second]=nil
+        t[first]=nil
+        t[third]=nil
+        flip()
+        printh(next(t,second)==fourth,t[second])
+    "#,
+    )
+    .unwrap();
+    let mut vm = Vm::new();
+    vm.install().unwrap();
+    let mut output = Output::default();
+    vm.run(&program, &mut output).unwrap();
+    let mut restored: Vm = serde_json::from_slice(&serde_json::to_vec(&vm).unwrap()).unwrap();
+    restored.validate(&program).unwrap();
+    restored.run(&program, &mut output).unwrap();
+    assert_eq!(output.0, [vec![Value::Bool(true), Value::Nil]]);
+}
+
+#[test]
 fn pairs_does_not_consume_a_key_when_binding_runs_out_of_fuel() {
     let program = Program::compile(b"for k,v in pairs(t) do printh(k,v) end").unwrap();
     let ops = &program.0[0].ops;

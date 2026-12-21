@@ -39,6 +39,10 @@ impl Handles {
         slots
     }
     #[inline]
+    pub fn contains(&self, id: Id) -> bool {
+        id < self.end && self.words[id / 64] & (1 << (id % 64)) != 0
+    }
+    #[inline]
     pub fn mark(&mut self, id: Id) -> bool {
         let index = id / 64;
         if index >= self.words.len() {
