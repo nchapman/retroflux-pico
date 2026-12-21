@@ -32,8 +32,9 @@ fn paced_audio_applies_commands_before_the_next_desktop_buffer() {
         .enumerate()
         .filter_map(|(i, p)| (p[0].left == 0 && p[1].left != 0).then_some(i + 1))
         .collect();
-    assert_ne!(samples[0].left, 0);
-    assert_eq!(attacks, [2196]);
+    // The official desktop capture starts each attack at zero gain.
+    assert_eq!(samples[0].left, 0);
+    assert_eq!(attacks, [1, 2197]);
 }
 
 #[test]

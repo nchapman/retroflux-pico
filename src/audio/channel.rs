@@ -254,6 +254,8 @@ impl Cursor {
 pub(super) struct Channel {
     pub main: Cursor,
     pub music: bool,
+    // Only pre-split checkpoints can have a suspended music track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<u8>,
     pub release: bool,
     length: f64,
@@ -266,10 +268,19 @@ pub(super) struct Channel {
     #[serde(default)]
     noise_buffer: super::noise::Buffer,
     #[serde(default)]
-    pub idle_phase: Option<u16>,
+    idle_phase: Option<u16>,
+    // Desktop audio_rec starts at zero attack gain. Carry the last PCM
+    // sample across callbacks so a newly masked track cuts on the boundary.
+    #[serde(default)]
+    pub delay: Option<i16>,
 }
 
 impl Channel {
+    pub fn start_at(&mut self, phase: u16) {
+        self.idle_phase = Some(phase);
+        self.voice.secondary = phase;
+    }
+
     pub fn launch(&mut self, id: u8, position: f64, length: f64, music: bool) {
         self.main = Cursor {
             id: Some(id),
@@ -301,9 +312,8 @@ impl Channel {
     fn play(&mut self, ram: &[u8], control: &Controls, voice: &mut Voice) -> bool {
         if self.main.id.is_some()
             && let Some(phase) = self.idle_phase.take()
-            && !self.music
         {
-            voice.start_at(phase);
+            voice.phase = f32::from(phase) / 65536.0;
         }
         let before = self.main.position;
         let play = Playback {
@@ -354,7 +364,11 @@ impl Channel {
             return false;
         }
         let silent = self.voice.silent();
-        if self.fade > 0.0 || silent.changed(&self.voice) || !self.effects.settled(control.forced) {
+        if self.delay.unwrap_or_default() != 0
+            || self.fade > 0.0
+            || silent.changed(&self.voice)
+            || !self.effects.settled(control.forced)
+        {
             return false;
         }
         // The first silent sample clears note metadata but retains oscillator
@@ -439,10 +453,11 @@ impl Channel {
                 self.fade -= 1.0 / 64.0;
             }
             self.tail.advance(control.dt);
-            if plain && self.fade == 0.0 && self.main.id.is_none() && !self.tail.music {
-                // A completed SFX leaves the oscillator at the end of
-                // its release. A rest inside an active SFX does not.
+            if plain && self.fade == 0.0 && self.main.id.is_none() {
+                // A stopped voice leaves the oscillator at the end of
+                // its release. A rest inside an active sound does not.
                 self.idle_phase = Some((self.tail.phase * 65536.0) as u16);
+                self.voice.secondary = self.tail.secondary;
             }
             let outgoing = if self.tail.console_noise {
                 self.noise_buffer.output(self.tail.music, music.gain)
@@ -463,13 +478,18 @@ impl Channel {
             }
         }
         let filtered = self.effects.process(signal, sends);
-        if control.distort == 0
+        let pcm = if control.distort == 0
             && (self.voice.console_noise || (self.fade > 0.0 && self.tail.console_noise))
         {
             // The noise voice has already narrowed to signed PCM. Leave
             // its full range intact for the pair compressor.
-            return (filtered * 32768.0) as i16 as i32;
+            (filtered * 32768.0) as i16 as i32
+        } else {
+            control.pcm(filtered)
+        };
+        match &mut self.delay {
+            Some(last) => i32::from(std::mem::replace(last, pcm as i16)),
+            None => pcm,
         }
-        control.pcm(filtered)
     }
 }

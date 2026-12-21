@@ -35,7 +35,7 @@ pub(super) struct Voice {
     pub phase: f32,
     // The second oscillator survives rests even when the primary restarts.
     #[serde(default)]
-    secondary: u16,
+    pub secondary: u16,
     #[serde(default)]
     delta: u16,
     #[serde(default)]
@@ -45,11 +45,6 @@ pub(super) struct Voice {
 }
 
 impl Voice {
-    pub fn start_at(&mut self, phase: u16) {
-        self.phase = f32::from(phase) / 65536.0;
-        self.secondary = phase;
-    }
-
     #[inline]
     pub fn silent(&self) -> Self {
         // After a rest, restart the primary oscillator and its noise

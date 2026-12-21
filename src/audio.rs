@@ -14,10 +14,43 @@ const RATE: f64 = 22050.0;
 const TICKS_PER_SECOND: f64 = RATE / 183.0;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+#[serde(from = "SavedAudio")]
 pub(crate) struct Audio {
     music: Music,
     channels: [Channel; 4],
+    tracks: [Channel; 4],
     noise: Noise,
+}
+
+#[derive(serde::Deserialize)]
+struct SavedAudio {
+    music: Music,
+    channels: [Channel; 4],
+    tracks: Option<[Channel; 4]>,
+    noise: Noise,
+}
+
+impl From<SavedAudio> for Audio {
+    fn from(mut saved: SavedAudio) -> Self {
+        // Older P8T2 states used one bank, suspending music during an SFX.
+        let tracks = saved.tracks.unwrap_or_else(|| {
+            saved.channels.each_mut().map(|ch| {
+                if ch.music {
+                    std::mem::take(ch)
+                } else {
+                    let mut track = Channel::default();
+                    track.pending = ch.pending.take();
+                    track
+                }
+            })
+        });
+        Self {
+            music: saved.music,
+            channels: saved.channels,
+            tracks,
+            noise: saved.noise,
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
@@ -116,26 +149,25 @@ fn duration(ram: &[u8], tracks: &[u8]) -> f64 {
     if ticks == 0 { 32.0 } else { f64::from(ticks) }
 }
 
-fn mix(channels: [i32; 4], music: [bool; 4]) -> i16 {
-    // In-phase sweeps show separate music and SFX buses. Each limits
-    // channel pairs, then their sum, before a final shared limiter.
-    fn compress(sample: i32) -> i32 {
-        let dry = sample.clamp(-24576, 24576);
-        dry + (sample - dry) / 5
-    }
-    let bus = |is_music| {
-        let [a, b, c, d] =
-            std::array::from_fn(|i| if music[i] == is_music { channels[i] } else { 0 });
-        compress(compress(a + b) + compress(c + d))
-    };
-    compress(bus(false) + bus(true)) as i16
+// In-phase sweeps show separate music and SFX buses. Each limits
+// channel pairs, then their sum, before a final shared limiter.
+fn compress(sample: i32) -> i32 {
+    let dry = sample.clamp(-24576, 24576);
+    dry + (sample - dry) / 5
+}
+
+fn bus([a, b, c, d]: [i32; 4]) -> i32 {
+    compress(compress(a + b) + compress(c + d))
 }
 
 impl Audio {
     pub(crate) fn desktop_start(&mut self) {
         // The desktop player leaves both oscillators on channel 0 at
         // this phase before the cart runs, independent of idle duration.
-        self.channels[0].idle_phase = Some(26056);
+        self.channels[0].start_at(26056);
+        for ch in self.channels.iter_mut().chain(&mut self.tracks) {
+            ch.delay = Some(0);
+        }
     }
 
     pub(crate) fn call(&mut self, ram: &[u8], name: &str, args: &[i32]) -> Option<Vec<i32>> {
@@ -169,18 +201,27 @@ impl Audio {
         Some(vec![value << 16])
     }
 
+    fn active(&self, i: usize) -> &Channel {
+        if self.channels[i].main.id.is_some() {
+            &self.channels[i]
+        } else {
+            &self.tracks[i]
+        }
+    }
+
     fn stat(&self, code: i32) -> Option<i32> {
         let code = match code {
             46..=56 => code - 30,
             _ => code,
         };
         Some(match code {
-            16..=19 => self.channels[(code - 16) as usize]
+            16..=19 => self
+                .active((code - 16) as usize)
                 .main
                 .id
                 .map_or(-1, i32::from),
             20..=23 => {
-                let cursor = &self.channels[(code - 20) as usize].main;
+                let cursor = &self.active((code - 20) as usize).main;
                 cursor.id.map_or(-1, |_| cursor.position as i32)
             }
             24 => self.music.pattern,
@@ -200,7 +241,7 @@ impl Audio {
                     if ch.main.id == Some(id as u8) {
                         ch.main.id = None;
                     }
-                } else if !ch.music && (channel == -1 || channel == i as i32) {
+                } else if channel == -1 || channel == i as i32 {
                     if id == -2 {
                         ch.release = true;
                     } else {
@@ -225,9 +266,6 @@ impl Audio {
             }
         }
         let ch = &mut self.channels[index];
-        if ch.music && ch.main.id.is_some() {
-            ch.pending = ch.main.id;
-        }
         ch.launch(id, offset.max(0) as f64, length.max(0) as f64, false);
         index as i32
     }
@@ -237,7 +275,7 @@ impl Audio {
         // Prefer vacant/repeated channels, then music. Steal the fastest
         // effect as a last resort, breaking ties in favour of higher indices.
         free.min_by_key(|&i| {
-            let ch = &self.channels[i];
+            let ch = self.active(i);
             match ch.main.id {
                 None => (0, 0, 0),
                 Some(n) if n == id => (0, 0, 0),
@@ -248,12 +286,9 @@ impl Audio {
     }
 
     fn start_pattern(&mut self, ram: &[u8], id: i32) {
-        for ch in &mut self.channels {
-            // An interrupting SFX must not resume a superseded track.
+        for ch in &mut self.tracks {
             ch.pending = None;
-            if ch.music {
-                ch.main.id = None;
-            }
+            ch.main.id = None;
         }
         if !(0..64).contains(&id) {
             self.music = Music {
@@ -267,15 +302,11 @@ impl Audio {
         self.music.pattern = id;
         self.music.tick = 0.0;
         self.music.duration = duration(ram, tracks);
-        for (ch, &track) in self.channels.iter_mut().zip(tracks) {
+        for (ch, &track) in self.tracks.iter_mut().zip(tracks) {
             if track & 64 != 0 {
                 continue;
             }
-            if ch.main.id.is_some() {
-                ch.pending = Some(track & 63);
-            } else {
-                ch.launch(track & 63, 0.0, 0.0, true);
-            }
+            ch.launch(track & 63, 0.0, 0.0, true);
         }
     }
 
@@ -330,19 +361,51 @@ impl Audio {
     pub(crate) fn render_into(&mut self, ram: &[u8], block: &mut [[i16; 2]]) {
         let paused = ram[0x5f2f] == 1;
         let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
+        // Render SFX first: a voice still occupied at the end of this
+        // callback masks its music track for the whole callback. The
+        // muted oscillator and its release still advance.
+        let idle =
+            std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(&controls[i], paused));
+        for (ch, &silent) in self.channels.iter_mut().zip(&idle) {
+            if silent {
+                ch.skip_idle(block.len());
+            }
+        }
+        let sfx = !idle.iter().all(|&silent| silent);
+        if sfx {
+            for output in block.iter_mut() {
+                let samples = std::array::from_fn(|i| {
+                    if idle[i] {
+                        0
+                    } else {
+                        self.channels[i].sample(
+                            ram,
+                            &controls[i],
+                            &self.music,
+                            &mut self.noise,
+                            paused,
+                        )
+                    }
+                });
+                *output = [bus(samples) as i16; 2];
+            }
+        } else {
+            block.fill([0; 2]);
+        }
+        let masked = self.channels.each_ref().map(|ch| ch.main.id.is_some());
         let sequencing = !paused && (0..64).contains(&self.music.pattern);
         if sequencing {
             self.advance_music(ram, controls[0].dt);
         }
         let mut idle =
-            std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(&controls[i], paused));
+            std::array::from_fn::<_, 4, _>(|i| self.tracks[i].begin_idle(&controls[i], paused));
         if sequencing || !idle.iter().all(|&x| x) {
             for (sample, output) in block.iter_mut().enumerate() {
                 if sample != 0 && sequencing && (0..64).contains(&self.music.pattern) {
                     self.advance_music(ram, controls[0].dt);
                 }
                 let mut samples = [0; 4];
-                for (i, ch) in self.channels.iter_mut().enumerate() {
+                for (i, ch) in self.tracks.iter_mut().enumerate() {
                     if idle[i] {
                         // A new pattern can launch an idle track mid-block.
                         if !sequencing || ch.main.id.is_none() {
@@ -351,12 +414,19 @@ impl Audio {
                         ch.skip_idle(sample);
                         idle[i] = false;
                     }
-                    samples[i] = ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
+                    let pcm = ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
+                    if !masked[i] {
+                        samples[i] = pcm;
+                    }
                 }
-                *output = [mix(samples, self.channels.each_ref().map(|ch| ch.music)); 2];
+                *output = [compress(i32::from(output[0]) + bus(samples)) as i16; 2];
+            }
+        } else if sfx {
+            for output in block.iter_mut() {
+                *output = [compress(i32::from(output[0])) as i16; 2];
             }
         }
-        for (ch, idle) in self.channels.iter_mut().zip(idle) {
+        for (ch, idle) in self.tracks.iter_mut().zip(idle) {
             if idle {
                 ch.skip_idle(block.len());
             }

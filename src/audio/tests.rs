@@ -35,8 +35,13 @@ fn desktop_sfx_starts_with_channel_zero_phase_until_used() {
             audio.render(&ram);
         }
         audio.call(&ram, "sfx", &[0, channel * ONE]);
-        let pcm = audio.render(&ram);
-        assert_eq!([0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i][0]), expected);
+        let mut pcm = [[0; 2]; 736];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(pcm[0], [0, 0]);
+        assert_eq!(
+            [0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i + 1][0]),
+            expected
+        );
     }
 }
 
@@ -48,9 +53,11 @@ fn desktop_music_starts_both_channel_zero_oscillators_at_zero() {
     let mut audio = Audio::default();
     audio.desktop_start();
     audio.call(&ram, "music", &[0]);
-    let pcm = audio.render(&ram);
+    let mut pcm = [[0; 2]; 736];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(pcm[0], [0, 0]);
     assert_eq!(
-        [0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i][0]),
+        [0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i + 1][0]),
         [-231, -423, 6228, 6104, 1470, -15456, 8569]
     );
 }
@@ -69,6 +76,24 @@ fn official_completed_sfx_retains_phase_through_idle() {
     assert_eq!(
         [0, 1, 2, 3, 4, 5, 6].map(|i| pcm[i][0]),
         [-197, -435, -713, -984, -1130, -1235, -1301]
+    );
+}
+
+#[test]
+fn desktop_restarted_phaser_keeps_both_release_phases() {
+    let mut ram = square();
+    ram[SOUND + 1] = 15;
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[2, 0, 0]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    let mut pcm = [[0; 2]; 2196];
+    for _ in 0..2 {
+        audio.call(&ram, "sfx", &[0, ONE]);
+        audio.render_into(&ram, &mut pcm);
+    }
+    assert_eq!(
+        [0, 1, 2, 3, 63, 64, 182, 365, 429].map(|i| pcm[i][0]),
+        [0, 180, 319, 419, -3456, -4794, -5095, -3895, -159]
     );
 }
 
@@ -518,6 +543,69 @@ fn desktop_fade_quantizes_non_binary_tick_fractions() {
 }
 
 #[test]
+fn desktop_sfx_at_callback_end_masks_the_music_release_but_not_its_phase() {
+    // Paced audio_rec: key 33 music, then music(-1) and a key 21 SFX
+    // on the same channel. Exactly twelve ticks fit in one callback.
+    for (notes, attack, restart) in [
+        (
+            12,
+            [-2925, -4283, -5590, 4236, 4140],
+            [-4826, -5270, -5664, 5100, 6327],
+        ),
+        (
+            13,
+            [0, -138, -265, 4435, 4140],
+            [-4826, -5352, -5838, 13857, 14856],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SONG..SONG + 4].copy_from_slice(&[64, 0, 66, 67]);
+        ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 0, 0]);
+        ram[SOUND + 68 + 65] = 1;
+        for i in 0..32 {
+            ram[SOUND + 2 * i..SOUND + 2 * i + 2].copy_from_slice(&[33, 14]);
+            if i < notes {
+                ram[SOUND + 68 + 2 * i..SOUND + 70 + 2 * i].copy_from_slice(&[21, 8]);
+            }
+        }
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        let mut pcm = [[0; 2]; 2196];
+        audio.call(&ram, "music", &[0]);
+        audio.render_into(&ram, &mut pcm);
+        audio.call(&ram, "music", &[-ONE]);
+        audio.call(&ram, "sfx", &[ONE, ONE]);
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!([0, 1, 2, 63, 64].map(|i| pcm[i][0]), attack);
+        let mut restored: Audio =
+            serde_json::from_slice(&serde_json::to_vec(&audio).unwrap()).unwrap();
+        audio.call(&ram, "music", &[0]);
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!([0, 1, 2, 63, 64].map(|i| pcm[i][0]), restart);
+        let mut replay = [[0; 2]; 2196];
+        restored.call(&ram, "music", &[0]);
+        restored.render_into(&ram, &mut replay);
+        assert_eq!(pcm, replay);
+    }
+}
+
+#[test]
+fn legacy_shared_channels_restore_music_on_the_music_bus() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[64, 0, 66, 67]);
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0]);
+    audio.render(&ram);
+    let mut old = serde_json::to_value(&audio).unwrap();
+    old["channels"][1] = old["tracks"][1].take();
+    old.as_object_mut().unwrap().remove("tracks");
+    let mut restored: Audio = serde_json::from_value(old).unwrap();
+    restored.call(&ram, "music", &[-ONE]);
+    audio.call(&ram, "music", &[-ONE]);
+    assert_eq!(restored.render(&ram), audio.render(&ram));
+}
+
+#[test]
 fn stopped_music_cannot_resume_after_an_interrupting_effect() {
     let mut ram = square();
     ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
@@ -593,11 +681,8 @@ fn check_block(audio: &mut Audio, ram: &[u8]) {
     let mut reference = audio.clone();
     let paused = ram[0x5f2f] == 1;
     let controls = std::array::from_fn::<_, 4, _>(|i| super::channel::Controls::read(ram, i));
-    let expected: [[i16; 2]; 735] = std::array::from_fn(|_| {
-        if !paused && (0..64).contains(&reference.music.pattern) {
-            reference.advance_music(ram, controls[0].dt);
-        }
-        let samples = std::array::from_fn(|i| {
+    let sfx: [i32; 735] = std::array::from_fn(|_| {
+        super::bus(std::array::from_fn(|i| {
             reference.channels[i].sample(
                 ram,
                 &controls[i],
@@ -605,8 +690,27 @@ fn check_block(audio: &mut Audio, ram: &[u8]) {
                 &mut reference.noise,
                 paused,
             )
+        }))
+    });
+    let expected: [[i16; 2]; 735] = std::array::from_fn(|sample| {
+        if !paused && (0..64).contains(&reference.music.pattern) {
+            reference.advance_music(ram, controls[0].dt);
+        }
+        let tracks = std::array::from_fn(|i| {
+            let pcm = reference.tracks[i].sample(
+                ram,
+                &controls[i],
+                &reference.music,
+                &mut reference.noise,
+                paused,
+            );
+            if reference.channels[i].main.id.is_some() {
+                0
+            } else {
+                pcm
+            }
         });
-        [super::mix(samples, reference.channels.each_ref().map(|ch| ch.music)); 2]
+        [super::compress(sfx[sample] + super::bus(tracks)) as i16; 2]
     });
     assert_eq!(audio.render(ram), expected);
     let actual = serde_json::to_string(audio).unwrap();
