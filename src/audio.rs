@@ -374,8 +374,7 @@ impl Audio {
         // Render SFX first: a voice still occupied at the end of this
         // callback masks its music track for the whole callback. The
         // muted oscillator and its release still advance.
-        let idle =
-            std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(&controls[i], paused));
+        let idle = std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(paused));
         for (ch, &silent) in self.channels.iter_mut().zip(&idle) {
             if silent {
                 ch.skip_idle(block.len());
@@ -407,8 +406,7 @@ impl Audio {
         if sequencing {
             self.advance_music(ram, controls[0].dt);
         }
-        let mut idle =
-            std::array::from_fn::<_, 4, _>(|i| self.tracks[i].begin_idle(&controls[i], paused));
+        let mut idle = std::array::from_fn::<_, 4, _>(|i| self.tracks[i].begin_idle(paused));
         if sequencing || !idle.iter().all(|&x| x) {
             for (sample, output) in block.iter_mut().enumerate() {
                 if sample != 0 && sequencing && (0..64).contains(&self.music.pattern) {

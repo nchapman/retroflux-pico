@@ -423,6 +423,105 @@ fn official_loud_mix_limits_channel_pairs_before_summing() {
 }
 
 #[test]
+fn desktop_square_filters_feed_damped_pcm_back_into_echo() {
+    // Key 17, square, volume 1, speed 20. Compare both damping depths,
+    // the two echo periods, and octave detune on a custom parent.
+    for (header, custom, expected) in [
+        (
+            72,
+            false,
+            [-8, -287, 18, 0, 1150, 1150, 1150, 1150, 1150, 1149, -1150],
+        ),
+        (
+            144,
+            false,
+            [
+                -4, -251, -521, 573, 1148, 1148, 1148, 1148, 1148, 1052, -1148,
+            ],
+        ),
+        (
+            24,
+            false,
+            [
+                -17, -305, 1151, -1151, 1151, 1142, 1726, 1722, 2009, 2157, -1187,
+            ],
+        ),
+        (
+            208,
+            false,
+            [-5, -313, -216, 957, 1430, 1432, 719, 898, 1188, 1252, -832],
+        ),
+        (
+            208,
+            true,
+            [-5, -313, -216, 957, 1430, 1432, 719, 898, 1188, 1252, -832],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[209, 2]);
+        ram[SOUND + 65..SOUND + 68].copy_from_slice(&[20, 0, 0]);
+        let id = usize::from(custom);
+        if custom {
+            ram[SOUND + 68..SOUND + 70].copy_from_slice(&[24, 142]);
+            ram[SOUND + 68 + 65] = 20;
+        }
+        ram[SOUND + 68 * id + 64] = header;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[id as i32 * ONE, ONE]);
+        let mut pcm = [[0; 2]; 2196];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 17, 64, 127, 366, 367, 732, 733, 1100, 1465, 2195].map(|i| pcm[i][0]),
+            expected,
+            "header {header}, custom {custom}"
+        );
+    }
+}
+
+#[test]
+fn custom_echo_clocks_the_muted_attack_and_precedes_the_crossfade() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 10].copy_from_slice(&[209, 2, 209, 2, 81, 11, 81, 11, 81, 9]);
+    ram[SOUND + 64..SOUND + 70].copy_from_slice(&[204, 2, 0, 0, 24, 194]);
+    ram[SOUND + 132..SOUND + 134].copy_from_slice(&[192, 24]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    let mut pcm = [[0; 2]; 1689];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [
+            64, 183, 367, 731, 733, 767, 800, 915, 940, 1100, 1300, 1465, 1529, 1688
+        ]
+        .map(|i| pcm[i][0]),
+        [0, 0, 0, 17, 17, -57, 54, 69, -68, 17, 143, -173, -73, -11]
+    );
+}
+
+#[test]
+fn desktop_organ_buzz_uses_the_secondary_pitch() {
+    for (header, expected) in [
+        (4, [-115, 112, 4312, -5225, -105, 4145, -2061, 2760]),
+        (12, [-143, 141, 5391, -6531, -132, 5182, -2576, 3450]),
+        (20, [-143, -1589, 8748, -9889, -3490, 5182, -5934, 92]),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[97, 15]);
+        ram[SOUND + 64..SOUND + 68].copy_from_slice(&[header, 20, 0, 0]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let mut pcm = [[0; 2]; 2196];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 33, 64, 76, 183, 365, 732, 2195].map(|i| pcm[i][0]),
+            expected
+        );
+    }
+}
+
+#[test]
 fn square_wave_attack_detune_and_filter_history() {
     let mut ram = square();
     let mut audio = Audio::default();
@@ -436,11 +535,11 @@ fn square_wave_attack_detune_and_filter_history() {
     );
     ram[SOUND + 64] = 144 + 24 + 16 + 4;
     ram[0x5f43] = 16;
-    // SDK regression samples, not an official accuracy measurement.
+    // Official paced samples, accounting for the missing one-sample delay here.
     let processed = filtered.render(&ram);
     assert_eq!(
         [0, 63, 127, 182, 183, 365, 511, 733].map(|i| processed[i][0]),
-        [0, 935, -1712, -2625, -2607, 3575, 997, -1711]
+        [-39, -9343, -7395, -1459, -254, -9828, -5781, -4768]
     );
     let mut restored: Audio =
         serde_json::from_slice(&serde_json::to_vec(&filtered).unwrap()).unwrap();

@@ -1,5 +1,5 @@
 //! Oscillators and output effects. Explicit fused operations match the
-//! arm64 reference's rounding in interpolation and filter feedback.
+//! arm64 reference's rounding in interpolation.
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct Noise(u32, pub super::noise::Stream);
@@ -71,6 +71,10 @@ impl Voice {
             self.delta = delta;
             self.secondary = if self.console_noise {
                 self.secondary
+            } else if matches!(self.instrument, 3 | 5) && self.detune() != 0 {
+                let step = u32::from(delta) * 255 / 256;
+                self.secondary
+                    .wrapping_add((step * u32::from(self.detune())) as u16)
             } else if self.instrument == 7 {
                 self.secondary
                     .wrapping_add((u32::from(delta) * 127 / 128) as u16)
@@ -92,8 +96,12 @@ impl Voice {
         self.delta
     }
 
+    fn detune(&self) -> u8 {
+        self.filters / 8 % 3
+    }
+
     pub fn plain(&self) -> bool {
-        self.filters == 0
+        (matches!(self.instrument, 3 | 5) || self.filters.is_multiple_of(24))
             && !self.custom
             && (matches!(self.instrument, 0..=5 | 7) || self.console_noise)
     }
@@ -108,33 +116,56 @@ impl Voice {
         self.volume_256() * 3 / 2
     }
 
-    // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
+    // Integer periodic waves measured in the 0.2.7 mixer. Preserve
     // truncation at the oscillator, gain and volume stages separately.
     fn plain_sample(&self, gain: f32) -> f32 {
         let p = (self.phase * 65536.0) as i32;
         let triangle = |phase: i32| (16384 - (phase - 32768).abs()) * 3 / 4;
+        let organ = |phase: i32| {
+            if phase < 32768 {
+                8192 - (phase - 16384).abs()
+            } else {
+                (16384 - (phase - 49152).abs()) * 2 / 3 - 8192
+            }
+        };
         let sample = match self.instrument {
             0 => triangle(p),
             // Tilted triangle peaks seven eighths of the way through.
             1 => p.min((65535 - p) * 7) * 24572 / 57344 - 12286,
             2 => (p - 32768) / 4,
             3 | 4 => {
-                let edge = if self.instrument == 3 { 32768 } else { 45056 };
+                let edge = match (self.instrument, self.filters & 4 != 0) {
+                    (3, true) => 38912,
+                    (3, false) => 32768,
+                    _ => 45056,
+                };
                 if p < edge { -6143 } else { 6143 }
             }
-            5 if p < 32768 => 8192 - (p - 16384).abs(),
-            5 => (16384 - (p - 49152).abs()) * 2 / 3 - 8192,
+            5 => organ(p),
             7 => triangle(p) + triangle(i32::from(self.secondary)) / 2,
             _ => unreachable!(),
         };
         // Fractional levels first truncate to 8 fractional bits, then
         // to the mixer's 384 units per volume step.
-        let level = i64::from(self.mixer_level());
-        let mixed = if self.instrument == 7 {
-            sample
-        } else {
-            sample * 3 / 2
+        let detuned = self.detune() != 0;
+        let secondary = i32::from(self.secondary);
+        let mixed = match self.instrument {
+            7 => sample,
+            // Buzz replaces the organ's companion with a quiet square.
+            5 if self.filters & 4 != 0 => sample + if secondary < 32768 { -1535 } else { 1535 },
+            5 if detuned => sample + organ(secondary) / 2,
+            3 if detuned => {
+                let edge = if self.filters & 4 != 0 { 38912 } else { 32768 };
+                sample + if secondary < edge { -3071 } else { 3071 }
+            }
+            _ => sample * 3 / 2,
         };
+        let level = if detuned {
+            self.volume_256() * 5 / 4 * 3 / 2
+        } else {
+            self.mixer_level()
+        };
+        let level = i64::from(level);
         // Divide only after multiplication. Rounding the gain to f32
         // first can lose one PCM unit even for an exact integer product.
         let pcm = (i64::from(mixed) * level / (384 * 8)) as f32 / 32768.0;
@@ -272,38 +303,11 @@ impl Voice {
     }
 }
 
-// W3C Audio EQ Cookbook high shelves, slope 1 at 22050 Hz. Precomputed
-// normalized [b0,b1,b2,a1,a2] for 2400 Hz / -6 dB and 1000 Hz / -12 dB.
-const SHELVES: [[f32; 5]; 2] = [
-    [0.5886186, -0.54388475, 0.1923361, -1.2031661, 0.44023615],
-    [0.28899577, -0.4174869, 0.16424046, -1.7153312, 0.7510804],
-];
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
-struct Filter {
-    inputs: [f32; 2],
-    outputs: [f32; 2],
-}
-
-impl Filter {
-    #[inline]
-    fn apply(&mut self, x: f32, [b0, b1, b2, a1, a2]: [f32; 5]) -> f32 {
-        let [x1, x2] = self.inputs;
-        let [y1, y2] = self.outputs;
-        let feed = b2.mul_add(x2, b0.mul_add(x, b1 * x1));
-        let y = (-a2).mul_add(y2, (-a1).mul_add(y1, feed));
-        self.inputs = [x, x1];
-        self.outputs = [y, y1];
-        y
-    }
-}
-
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct Effects {
     #[serde(deserialize_with = "read_delay")]
     delay: Vec<f32>,
     cursor: usize,
-    filters: [Filter; 2],
 }
 
 fn read_delay<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<f32>, D::Error> {
@@ -319,27 +323,13 @@ impl Default for Effects {
         Self {
             delay: vec![0.0; 732],
             cursor: 0,
-            filters: Default::default(),
         }
     }
 }
 
 impl Effects {
-    // A quiet filter may retain a nonzero subnormal indefinitely. Only skip
-    // if one silent step leaves both histories bit-identical and emits zero PCM.
-    pub fn settled(&self, forced: [bool; 4]) -> bool {
-        let mut signal = 0.0;
-        for (n, filter) in self.filters.iter().enumerate() {
-            let mut next = filter.clone();
-            let wet = next.apply(signal, SHELVES[n]);
-            if next.inputs.map(f32::to_bits) != filter.inputs.map(f32::to_bits)
-                || next.outputs.map(f32::to_bits) != filter.outputs.map(f32::to_bits)
-            {
-                return false;
-            }
-            signal = blend(signal, wet, f32::from(forced[n + 2]));
-        }
-        signal.abs() < f32::MIN_POSITIVE && self.delay.iter().all(|x| x.to_bits() == 0)
+    pub fn settled(&self) -> bool {
+        self.delay.iter().all(|&x| x == 0.0)
     }
 
     pub fn skip(&mut self, samples: usize) {
@@ -347,17 +337,30 @@ impl Effects {
     }
 
     #[inline]
-    pub fn process(&mut self, mut signal: f32, sends: [f32; 4]) -> f32 {
+    pub fn echo(&self, mut signal: f32, sends: [f32; 4]) -> f32 {
+        if sends[0] == 0.0 && sends[1] == 0.0 {
+            return signal;
+        }
         // Both echo taps store the same wet signal, so share a delay line.
         let i = self.cursor % 732;
         signal += sends[0] * self.delay[(i + 366) % 732] * 0.5;
         signal += sends[1] * self.delay[i] * 0.5;
-        self.delay[i] = signal;
-        self.cursor = (i + 1) % 732;
-        for (n, filter) in self.filters.iter_mut().enumerate() {
-            let wet = filter.apply(signal, SHELVES[n]);
-            signal = blend(signal, wet, sends[n + 2]);
+        (signal * 32768.0).trunc() / 32768.0
+    }
+
+    #[inline]
+    pub fn damp(&mut self, mut signal: f32, sends: [f32; 4]) -> f32 {
+        let i = self.cursor % 732;
+        // Echo feeds back the damped output. Both the echo sum and the
+        // one-pole smoother truncate toward zero at PCM precision.
+        let previous = self.delay[(i + 731) % 732];
+        if sends[2] != 0.0 || sends[3] != 0.0 {
+            let divisor = if sends[3] != 0.0 { 4.0 } else { 2.0 };
+            let dry = (signal * 32768.0).trunc();
+            signal = ((dry + previous * 32768.0 * (divisor - 1.0)) / divisor).trunc() / 32768.0;
         }
+        self.delay[i] = (signal * 32768.0).trunc() / 32768.0;
+        self.cursor = (i + 1) % 732;
         signal
     }
 }

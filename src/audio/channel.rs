@@ -95,6 +95,7 @@ fn console_pitch(note: f32) -> f32 {
 // A custom note transposes its child's semitones before pitch lookup.
 // Vibrato and drop multiply the resulting frequency instead.
 struct ParentPitch {
+    filters: u8,
     transpose: f32,
     bend: f32,
     hz_ratio: f32,
@@ -150,7 +151,19 @@ impl Cursor {
             voice.volume = volume;
             voice.instrument = lo >> 6 | (hi & 1) << 2;
             voice.custom = hi & 128 != 0;
-            voice.filters = filters;
+            voice.filters = match &play.parent {
+                Some(parent) => {
+                    // Buzz belongs to the oscillator. A parent detune
+                    // overrides the child's; echo and damping are sends.
+                    let detune = if parent.filters / 8 % 3 == 0 {
+                        filters / 8 % 3
+                    } else {
+                        0
+                    };
+                    (((parent.filters % 216) & !7) + detune * 8) | (filters & 7)
+                }
+                None => filters,
+            };
             voice.music = play.music;
             voice.console_noise = voice.instrument == 6
                 && !voice.custom
@@ -159,7 +172,7 @@ impl Cursor {
             let plain = voice.plain();
             voice.frequency = play.pitch(key, plain);
             let ticks = (pos * f64::from(speed) + 1e-7) as usize;
-            let discrete = plain || (voice.custom && filters == 0);
+            let discrete = plain || voice.custom;
             let t = if discrete {
                 (ticks % usize::from(speed)) as f32 / f32::from(speed)
             } else {
@@ -408,7 +421,8 @@ impl Channel {
         }
         // Only the child owns an oscillator. A rest or exhausted child
         // must not leak the outer instrument number as a waveform.
-        let gain = voice.volume;
+        let gain = voice.volume_256() as f32 / 1792.0;
+        let echo = !(voice.filters / 24).is_multiple_of(3);
         let bend = voice.frequency / hz(voice.key);
         // Filtered children use a frequency ratio, but must follow the same
         // moving parent key as unfiltered children during slides and arpeggios.
@@ -420,6 +434,7 @@ impl Channel {
         };
         let child = Playback {
             parent: Some(ParentPitch {
+                filters: voice.filters,
                 transpose: semitone - 24.0,
                 bend,
                 hz_ratio: parent_hz / hz(24),
@@ -430,8 +445,8 @@ impl Channel {
         };
         *voice = voice.silent();
         self.custom.advance(ram, voice, control, child);
-        if gain == 0.0 {
-            // Muting the parent clocks the child cursor but not its oscillator.
+        if gain == 0.0 && !echo {
+            // Echo keeps the oscillator running even through a muted attack.
             *voice = self.voice.silent();
             return false;
         }
@@ -441,7 +456,7 @@ impl Channel {
         true
     }
 
-    pub fn begin_idle(&mut self, control: &Controls, paused: bool) -> bool {
+    pub fn begin_idle(&mut self, paused: bool) -> bool {
         if !paused && (self.main.id.is_some() || self.pending.is_some()) {
             return false;
         }
@@ -450,7 +465,7 @@ impl Channel {
             || self.delay.unwrap_or_default() != 0
             || self.fade > 0.0
             || silent.changed(&self.voice)
-            || !self.effects.settled(control.forced)
+            || !self.effects.settled()
         {
             return false;
         }
@@ -525,7 +540,9 @@ impl Channel {
                 pending.finished,
             );
             let signal = self.noise_buffer.output(self.voice.music, pending.gain);
-            let filtered = self.effects.process(signal, pending.forced.map(f32::from));
+            let sends = pending.forced.map(f32::from);
+            let signal = self.effects.echo(signal, sends);
+            let filtered = self.effects.damp(signal, sends);
             self.delay = Some(if pending.distort == 0 {
                 (filtered * 32768.0) as i16
             } else {
@@ -558,6 +575,12 @@ impl Channel {
             return i32::from(self.delay.unwrap_or_default());
         }
         let mut sends = self.voice.sends();
+        for (send, forced) in sends.iter_mut().zip(control.forced) {
+            if forced {
+                *send = 1.0;
+            }
+        }
+        signal = self.effects.echo(signal, sends);
         if self.fade > 0.0 {
             let plain = self.voice.plain() && self.tail.plain();
             if plain {
@@ -575,20 +598,13 @@ impl Channel {
             } else {
                 self.tail.output(noise, music.gain)
             };
-            signal = blend(signal, outgoing, self.fade);
-            for (send, old) in sends.iter_mut().zip(self.tail.sends()) {
-                *send = blend(*send, old, self.fade);
-            }
+            // Each voice adds and truncates feedback before the crossfade.
+            signal = blend(signal, self.effects.echo(outgoing, sends), self.fade);
             if !plain {
                 self.fade -= (130.0 * control.dt) as f32;
             }
         }
-        for (send, forced) in sends.iter_mut().zip(control.forced) {
-            if forced {
-                *send = 1.0;
-            }
-        }
-        let filtered = self.effects.process(signal, sends);
+        let filtered = self.effects.damp(signal, sends);
         let pcm = if control.distort == 0
             && (self.voice.console_noise || (self.fade > 0.0 && self.tail.console_noise))
         {

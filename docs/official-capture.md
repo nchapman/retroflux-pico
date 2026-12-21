@@ -182,6 +182,25 @@ same sustained key-33 recording; channel 0 differed at aligned sample 3
 custom instruments, pitch changes and arbitrary interruptions aren't verified
 by the instrument probe.
 
+### Filter and custom instrument probes
+
+On the paced 0.2.7 player, a key-17 square at volume 1 and speed 20 on
+SFX channel 1 distinguishes damping headers 72 and 144. For each sample,
+add half the output from 366 (header 24) or 732 (header 48) samples ago
+to the dry voice and truncate toward zero. During a transition, do this
+for each voice **before** crossfading. Truncate the blend to PCM, then
+move halfway or one quarter of the way from the previous output toward
+that sample, truncating the result toward zero. Store the damped output
+in the delay line. Changing the truncation order can produce one-unit
+errors long after the transition.
+
+The square and organ probes also distinguish detune settings 8 and 16:
+the companion advances by `floor(step * 255 / 256)` phase units or twice
+that truncated value. With buzz (bit 2), the organ's companion is a quiet
+square. See `src/audio/tests.rs` for note bytes, custom parent fades and
+sample offsets. These probes don't establish all filtered waves or every
+combination of effects.
+
 ### Frozen gameplay audio pilot
 
 Run `python -B tools/game_audio.py --case pico-frogger --steps 300` with the
