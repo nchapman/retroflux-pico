@@ -211,9 +211,13 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         if left >= right || top >= bottom {
             return;
         }
-        self.cycles = self
-            .cycles
-            .saturating_add((2 * (right - left) * (bottom - top)) as u32);
+        let pixels = ((right - left) * (bottom - top)) as u32;
+        self.cycles = self.cycles.saturating_add(2 * pixels);
+        #[cfg(feature = "profile")]
+        {
+            crate::profile::Counter::Blit.add(u64::from(pixels));
+            crate::profile::Counter::Cycles.add(u64::from(2 * pixels));
+        }
         let sheet = state.sheet;
         let screen = state.screen;
         // A packed read must not hide a write to the next source pixel.

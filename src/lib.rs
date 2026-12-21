@@ -6,7 +6,7 @@ mod cart;
 mod fixed;
 mod machine;
 #[cfg(feature = "profile")]
-pub mod profile;
+pub use runtime::profile;
 mod runtime;
 mod syntax;
 
@@ -46,6 +46,14 @@ impl Core {
         let audio = self.0.audio_due();
         let mut storage = [0; machine::SAVE_SIZE];
         frame.copy_save_ram_into(&mut storage)?;
+        #[cfg(feature = "profile")]
+        let store = {
+            let mut store = store;
+            move |address, before, after| {
+                profile::Counter::Writes.add(1);
+                store(address, before, after);
+            }
+        };
         if self.0.step(buttons, store, &mut storage)? {
             frame.copy_save_ram_from(&storage)?;
         }
@@ -77,6 +85,8 @@ impl Emulator for Core {
         };
         Ok(())
     }
+    // Machine::restore validates into temporaries before replacing live state.
+    const ATOMIC_RESTORE: bool = true;
     const STATE_BYTES: usize = machine::STATE_BYTES;
     const SAVE_RAM_BYTES: usize = machine::SAVE_SIZE;
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {

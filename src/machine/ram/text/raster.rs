@@ -116,6 +116,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     }
 
     fn stamp(&mut self, p: &Layout, (x, y): (i32, i32), ink: u8, glyph: Glyph) {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Glyphs.add(1);
         let ram = &self.ram;
         let x = x - i32::from(ram.word(0x5f28));
         let y = y - i32::from(ram.word(0x5f2a));
@@ -135,6 +137,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         } else {
             ((glyph.width + 1) * (glyph.height + 2) * sx * sy) & !1
         };
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Cycles.add(units as u64);
         self.cycles = self.cycles.saturating_add(units as u32);
         if hidden {
             return;

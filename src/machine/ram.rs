@@ -99,6 +99,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     }
 
     fn clear(&mut self, color: u8) {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Clear.add(128 * 128);
         let base = self.ram.screen();
         let fill = (color & 15) * 17;
         for (i, byte) in self.ram.0[base..base + 8192].iter_mut().enumerate() {
@@ -128,6 +130,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
 
     // Screen coordinates already clipped by a point or span operation.
     fn paint(&mut self, x: i32, y: i32, color: u8) {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Paint.add(1);
         let r = &self.ram;
         let (x, y) = (x as usize & 127, y as usize & 127);
         let pattern = r.word(0x5f31) as u16;

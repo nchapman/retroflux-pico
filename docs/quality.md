@@ -73,29 +73,71 @@ at boundary cases. A matching digest is not a hardware correctness test.
 
 ## Profiling without release overhead
 
-The [synthetic profile example](../examples/profile.rs) uses separate
-release builds to time steps and count work. Generate a capture with no ROM:
+Use a **new private directory** for each run. The first command needs no
+ROM or Python packages. The second uses the [frozen gameplay setup](../suites/gameplay/README.md)
+and the Python environment from [official capture](official-capture.md),
+not the official player. It verifies the cart and recording against the
+pinned standard route before replay. No new inputs are generated.
 
 ```sh
-mise run lock
-umask 077
-mkdir -p target
-cargo run --release --locked --example profile > target/timing.json
-cargo run --release --locked --example profile --features profile -- target/timing.json > target/capture.json
+mise run profile -- --output target/profiles/draw
+mise run profile -- --case pico-frogger --first 301 --frames 240 --trials 5 --output target/profiles/frog
 ```
 
-Render the capture with the pinned Lab:
+`--first` is a one-based SDK step from power-on, not a draw callback.
+The window must fit steps 1–3600 and, for `--case`, the verified recording.
+`--frames` defaults to 120 generated steps or the rest of the recording.
+`--trials` defaults to three timing passes (1–20). The [driver](../tools/profile_run.py)
+runs the [probe](../examples/profile.rs) in two locked release builds:
+
+- Without `profile`, measure only SDK steps with counting sinks. Loading,
+  pre-roll, input decoding and verification are outside the reported times.
+- With `profile`, collect dense per-step work counters, never timing samples.
+  The driver checks the `cpu.dispatch` and `api.calls` totals against their
+  distributions on every step. Select either counter to drill down in Lab.
+
+Each pass independently digests a fresh replay of the full route (for the
+fixture, through at least step 120). A changed content ID, window or digest
+blocks the report. Open `index.html` locally, or query `capture.json` rather
+than the derived `report.json`:
 
 ```sh
-mise run lab -- profile report --input target/capture.json --output target/report.json --html target/profile.html
+mise run lab -- profile explain --input target/profiles/draw/capture.json --counter cpu.dispatch
 ```
 
-Open the HTML locally. This single synthetic trial demonstrates the format,
-not a performance claim. For a real core, keep a small set of counters at
-actual CPU, video, audio and scheduling events. Count zeroes and drain once
-per host step; keep the hooks and storage behind `#[cfg(feature = "profile")]`.
-Normal exports must not enable `profile`. Use frozen routes for performance
-comparisons, keep captures private, and treat work counts as leads, not time.
+Keep all three files private. Compare repeated runs on an idle machine;
+matching digests check repeatability, not official accuracy. Never enable
+`profile` in a normal export.
+
+### Reading the counters
+
+The cartridge supplies source, not a fetched hardware instruction word. The
+VM matches compiled Rust operations directly. `cpu.dispatch` counts those
+fetches, partitioned by `dist.cpu.op.*`. A fused handler that consumes extra
+slots counts once. An operation handed to the slow path isn't counted twice.
+`cpu.cycles` counts estimated guest cycle charges (including device work),
+not physical CPU cycles. The [CPU toolkit](https://github.com/nchapman/retroflux/tree/3d0635c5e0c05da87c6223a268eb7129744eefac/crates/retroflux-cpu)
+provides word arithmetic for the two RNG registers. Tests replay its recorded
+expression against wider arithmetic; no symbolic recording runs in production.
+
+- `api.calls` counts explicit native calls by `dist.api.*` family, including
+  fused math. Guest functions, implicit iterator advances and internal device
+  work are not additional calls.
+- `dist.vm.update` and `dist.vm.idle` partition host steps by input sampling.
+  `vm.fuel` counts execution budget spent on successful steps, not library
+  installation. A failed step aborts the capture; it isn't an idle sample.
+  `vm.objects` counts heap installs (including materialized locals), and
+  `vm.gc.visited` counts reachable objects marked across `vm.collections`.
+  `vm.resumes` counts coroutine resume attempts; `vm.fused_math` counts
+  native math calls evaluated in the global-load handler.
+- `bus.writes` counts observed byte stores, including unchanged bytes.
+  `video.clear_pixels`, `video.paint_pixels` and `video.blit_pixels` count
+  work in the clear, point/span and clipped sprite paths before transparency,
+  not unique visible pixels. `video.glyphs` counts raster stamps and
+  `video.skipped` counts rejected draw gates.
+- `audio.frames` counts output stereo pairs. `audio.sfx_samples` and
+  `audio.music_samples` count per-channel mixer evaluations, including
+  muted or masked voices but excluding idle fast-forward.
 
 ## Extending the fixtures
 
@@ -106,5 +148,5 @@ comparisons, keep captures private, and treat work counts as leads, not time.
   aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
 - The native benchmark uses a generated draw callback. For gameplay, add
-  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/035e22445964b0643255b467cb9c48778d8dc908/docs/native-workloads.md).
+  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/3d0635c5e0c05da87c6223a268eb7129744eefac/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Never commit workload JSON.

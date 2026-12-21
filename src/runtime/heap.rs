@@ -218,6 +218,8 @@ impl Table {
     }
 }
 fn install(objects: &mut Vec<Object>, id: Id, value: Object) {
+    #[cfg(feature = "profile")]
+    crate::profile::Counter::HeapObjects.add(1);
     if id >= objects.len() {
         objects.resize_with(id, || Object::Free);
         objects.push(value);
@@ -688,6 +690,8 @@ impl Vm {
         self.new_index(env, Value::name(name), v)
     }
     pub(super) fn collect(&mut self) -> Answer<()> {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Collections.add(1);
         for f in &mut self.frames {
             f.materialize(&mut self.objects, &mut self.free);
         }
@@ -702,6 +706,8 @@ impl Vm {
             if !seen.mark(id) {
                 continue;
             }
+            #[cfg(feature = "profile")]
+            crate::profile::Counter::Visited.add(1);
             match object {
                 Object::Local(_, v, parent, _) => {
                     bytes += trace(v, &mut pending);

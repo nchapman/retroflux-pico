@@ -59,12 +59,46 @@ pub(super) struct Console<'a, F> {
     pub sampled: bool,
     pub skipped_draw: bool,
 }
+// The arithmetic is independent of the memory-mapped register transfers.
+fn advance_rng<W: retroflux_cpu::Word<Bits = u32> + Clone>(a: W, b: W) -> (W, W) {
+    let b = b.rotate_left(16).wrapping_add(a.clone());
+    (a.wrapping_add(b.clone()), b)
+}
+
+#[test]
+fn recorded_rng_matches_wide_register_arithmetic() {
+    use retroflux_cpu::{operand_cases, record::Expr};
+    let (x, y) = advance_rng(Expr::Input(0), Expr::Input(1));
+    let words = [
+        0,
+        1,
+        0xffff,
+        0x10000,
+        0x7fffffff,
+        0x80000000,
+        0xbead29ba,
+        u32::MAX,
+    ];
+    for (a, b, ()) in operand_cases(words, [()]) {
+        let swapped = (u64::from(b & 0xffff) << 16) | u64::from(b >> 16);
+        let sum = swapped + u64::from(a);
+        let expected = ((sum + u64::from(a)) as u32, sum as u32);
+        let read = |i: usize| [a, b][i];
+        assert_eq!((x.eval(read), y.eval(read)), expected);
+        assert_eq!(advance_rng(a, b), expected);
+    }
+}
+
 impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
     fn charge_cpu(&mut self, cycles: u32) {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Cycles.add(u64::from(cycles));
         self.bus.cycles = self.bus.cycles.saturating_add(cycles);
     }
     fn draw_due(&mut self) -> bool {
         self.skipped_draw = !self.timing.draw_due();
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::DrawSkipped.add(u64::from(self.skipped_draw));
         !self.skipped_draw
     }
     fn sample(&mut self, poll: Poll) {
@@ -90,11 +124,8 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         if range == 0 {
             return 0;
         }
-        let a = self.read(0x5f48, 4) as u32;
-        let b = (self.read(0x5f44, 4) as u32)
-            .rotate_left(16)
-            .wrapping_add(a);
-        self.write(0x5f48, 4, a.wrapping_add(b) as i32);
+        let (a, b) = advance_rng(self.read(0x5f48, 4) as u32, self.read(0x5f44, 4) as u32);
+        self.write(0x5f48, 4, a as i32);
         self.write(0x5f44, 4, b as i32);
         b.checked_rem(range as u32).unwrap_or(0) as i32
     }

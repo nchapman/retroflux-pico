@@ -21,6 +21,18 @@ pub(super) enum Arithmetic {
     Other,
 }
 impl super::compiler::Function {
+    #[inline]
+    fn fetch(&self, pc: usize, devices: &mut impl Devices) -> Answer<&Op> {
+        let op = self.ops.get(pc).ok_or("invalid program counter")?;
+        #[cfg(feature = "profile")]
+        {
+            crate::profile::Counter::Dispatch.add(1);
+            crate::profile::dispatch(op);
+        }
+        devices.charge_cpu(self.cycles[pc]);
+        Ok(op)
+    }
+
     pub(super) fn compute_cycles(&mut self) {
         for (pc, op) in self.ops.iter().enumerate() {
             self.cycles[pc] += op.cycles(self.ops.get(pc + 1));
@@ -253,6 +265,8 @@ impl Frame {
         let Value::Native(name) = &self.stack[start - 1] else {
             return Ok(false);
         };
+        #[cfg(feature = "profile")]
+        crate::profile::native(name);
         let args = &self.stack[start..];
         if name.as_str() == "add"
             && let [Value::Table(id), v] = args
@@ -480,7 +494,11 @@ impl Frame {
         if let Value::Native(name) = v
             && let Some((n, argc)) = self.local_math(name, &ops[*pc..])
         {
+            #[cfg(feature = "profile")]
+            crate::profile::native(name);
             // Mark, argument loads, Call, argument transfer and native cost.
+            #[cfg(feature = "profile")]
+            crate::profile::Counter::FusedMath.add(1);
             charge(fuel, 3 + 2 * argc)?;
             self.stack.push(Value::Num(n));
             *pc += argc + 2;
@@ -986,8 +1004,7 @@ impl Frame {
         }
         let mut pc = self.pc;
         let pending = loop {
-            let op = ops.get(pc).ok_or("invalid program counter")?;
-            devices.charge_cpu(function.cycles[pc]);
+            let op = function.fetch(pc, devices)?;
             if self.stack.len() > 65536 {
                 return Err("guest stack limit".into());
             }

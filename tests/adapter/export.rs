@@ -154,6 +154,13 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
     }
     let state = pair.checkpoint()?;
     let first = pair.battery()?;
+    // Compare the SDK continuation after rejection with an untouched export.
+    // The generic ABI loader ends its own session on any rejected restore.
+    let mut damaged = state.clone();
+    damaged[100] ^= 1;
+    assert!(pair.native.unserialize(&damaged).is_err());
+    assert!(pair.checkpoint()? == state);
+    assert_eq!(pair.battery()?, first);
     let first_video = pair.step(Frame::default())?.video.to_vec();
     pair.step(Frame::default())?;
     let live_video = pair.step(Frame::default())?.video.to_vec();

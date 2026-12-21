@@ -768,11 +768,19 @@ fn counts_guest_updates_separately_from_host_calls() {
     let mut host = load(DRAW);
     profile::take();
     host.run_frames(5).unwrap();
-    assert_eq!(
-        profile::take(),
-        [("dist.vm.idle", 3), ("dist.vm.update", 2)]
+    let counts: std::collections::BTreeMap<_, _> = profile::take().into_iter().collect();
+    assert_eq!(counts["dist.vm.idle"], 3);
+    assert_eq!(counts["dist.vm.update"], 2);
+    assert_eq!(counts["dist.api.graphics"], 1);
+    assert_eq!(counts["dist.api.shape"], 2);
+    assert_eq!(counts["audio.frames"], 3 * 735);
+    let drained = profile::take();
+    assert_eq!(drained.len(), counts.len());
+    assert!(
+        drained
+            .iter()
+            .all(|(name, n)| counts.contains_key(name) && *n == 0)
     );
-    assert!(profile::take().iter().all(|(_, count)| *count == 0));
 }
 
 #[cfg(feature = "diagnostics")]

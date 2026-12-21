@@ -397,6 +397,8 @@ impl Audio {
     }
 
     pub(crate) fn render_into(&mut self, ram: &[u8], block: &mut [[i16; 2]]) {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Samples.add(block.len() as u64);
         self.startup = false;
         let paused = ram[0x5f2f] == 1;
         let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
@@ -416,6 +418,8 @@ impl Audio {
             let mut pairs = vec![[0; 2]; block.len()];
             for (i, ch) in self.channels.iter_mut().enumerate() {
                 if !idle[i] {
+                    #[cfg(feature = "profile")]
+                    crate::profile::Counter::Effects.add(block.len() as u64);
                     for sums in &mut pairs {
                         sums[i / 2] +=
                             ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
@@ -449,6 +453,8 @@ impl Audio {
                         ch.skip_idle(sample);
                         idle[i] = false;
                     }
+                    #[cfg(feature = "profile")]
+                    crate::profile::Counter::Tracks.add(1);
                     let pcm = ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
                     if !masked[i] {
                         samples[i] = pcm;

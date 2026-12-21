@@ -50,6 +50,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
         let first = row + (start as usize).div_ceil(2);
         let last = row + end as usize / 2;
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Paint.add((end - start) as u64);
         for (i, byte) in self.ram.0[first..last].iter_mut().enumerate() {
             // The unobserved loop reduces to a byte fill. A watch still sees
             // the low nibble change before the high one, even for equal ink.

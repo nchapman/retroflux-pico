@@ -51,6 +51,41 @@ pub(crate) struct Machine {
     rebind_storage: bool,
     pub paced: bool,
 }
+#[cfg(test)]
+#[path = "../examples/support/mod.rs"]
+mod support;
+
+#[test]
+fn rejected_vm_leaves_cold_machine_uninitialized_and_restorable() {
+    let cart = support::cart(b"cls(8) flip() cls(1) flip()");
+    let mut cold = Machine::new(&cart).unwrap();
+    let mut before = vec![0; STATE_BYTES];
+    cold.save(&mut before).unwrap();
+
+    let mut running = Machine::new(&cart).unwrap();
+    let mut storage = [0; SAVE_SIZE];
+    for _ in 0..2 {
+        running.step(0, |_, _, _| {}, &mut storage).unwrap();
+    }
+    let mut good = vec![0; STATE_BYTES];
+    running.save(&mut good).unwrap();
+    // Use the real writer so the bad PC reaches validation past the checksum.
+    let mut vm = serde_json::to_value(&running.state.vm).unwrap();
+    vm["frames"][0]["pc"] = serde_json::json!(usize::MAX);
+    running.state.vm = serde_json::from_value(vm).unwrap();
+    let mut scratch = vec![0; STATE_BYTES];
+    running.save(&mut scratch).unwrap();
+    assert_eq!(cold.restore(&scratch), Err("invalid suspended instruction"));
+    assert!(cold.program.get().is_none());
+    assert!(!cold.rebind_storage);
+    cold.save(&mut scratch).unwrap();
+    assert!(scratch == before);
+
+    cold.restore(&good).unwrap();
+    cold.step(0, |_, _, _| {}, &mut storage).unwrap();
+    assert_eq!(cold.pixels()[0][0], 0x194a);
+}
+
 impl Machine {
     pub fn new(bytes: &[u8]) -> Result<Self, &'static str> {
         let cart = Cart::load(bytes)?;
@@ -228,12 +263,15 @@ impl Machine {
             return Err("invalid frame phase");
         }
         if let Some(vm) = &mut state.vm {
-            let program = self
-                .program
-                .get_or_init(|| Program::compile(&self.cart.source))
-                .as_ref()
-                .map_err(|_| "invalid guest program")?;
-            vm.validate(program)?;
+            if let Some(program) = self.program.get() {
+                vm.validate(program.as_ref().map_err(|_| "invalid guest program")?)?;
+            } else {
+                // Reject a bad snapshot without even populating the cold program cache.
+                let program =
+                    Program::compile(&self.cart.source).map_err(|_| "invalid guest program")?;
+                vm.validate(&program)?;
+                self.program = OnceCell::from(Ok(program));
+            }
         }
         self.ram.0.copy_from_slice(&payload[36..RAM_END]);
         self.state = state;

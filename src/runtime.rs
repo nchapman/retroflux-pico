@@ -5,6 +5,8 @@ mod dispatch;
 mod handles;
 mod heap;
 mod library;
+#[cfg(feature = "profile")]
+pub mod profile;
 mod strings;
 use crate::fixed;
 pub(crate) use compiler::Program;
@@ -386,6 +388,8 @@ impl Vm {
                 Err(e) => return Err(format!("guest function {id} instruction {pc}: {e}")),
             }
         }
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Fuel.add((24_000_000 - self.fuel) as u64);
         self.collect()?;
         Ok(())
     }
@@ -876,6 +880,8 @@ impl Vm {
         Ok(())
     }
     fn resume(&mut self, program: &Program, mut args: Vec<Value>, results: Results) -> Answer<()> {
+        #[cfg(feature = "profile")]
+        crate::profile::Counter::Resumes.add(1);
         let Some(&Value::Thread(id)) = args.first() else {
             return Err("expected coroutine".into());
         };
