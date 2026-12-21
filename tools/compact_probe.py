@@ -16,6 +16,18 @@ _UPDATE = re.compile(rb'\bfunction\s+_update(?:60)?\s*\(\s*\)')
 _FLIP = re.compile(rb'(?<![\w.:])flip\s*\(\s*\)')
 
 
+# A callback delegating to a single call has one unconditional return
+# point. Insert its clock there instead of adding a second Lua function.
+_DELEGATE = re.compile(rb'\s*[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\s*\(\s*\)\s*(?=end\b)')
+
+
+def _indexed_reads(lua, code):
+    for ref in re.finditer(rb'\bbtnp\b', code):
+        if not re.match(rb"""\s*(?:\(\s*[0-5]\s*[,)]|"[0-5]"|'[0-5]')""", lua[ref.end():]):
+            return False
+    return True
+
+
 def _packed(masks, stride):
     # Low byte for poke(), high byte for btnp(). Lua must use integer division
     # to unpack: a right shift would leave the low byte in the fractional bits.
@@ -65,6 +77,8 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
             and re.search(rb'\bdo\s*$', code[:flips[0].start()]) is not None
             and re.match(rb'\s*end\b', code[flips[0].end():]) is not None
             and len(re.findall(rb'\bflip\b', code)) == 1)
+    delegate = _DELEGATE.match(lua, update.end()) if stride == 2 and not flips else None
+    stacked = (audio and loop) or (delegate and (audio or (screens and checked)))
     pads = bytes.fromhex(inputs.decode())
     if checked:
         if not loop and re.search(rb'\bflip\b', code):
@@ -72,7 +86,8 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
         if stride == 2 and pads[::2] != pads[1::2]:
             raise ValueError('expected paired 30 Hz inputs')
     masks = pads[::stride]
-    packed = ','.join(_packed(masks, stride))
+    words = list(_packed(masks, stride))
+    packed = ','.join(reversed(words) if stacked else words)
     init = f'local __rf_pads,__rf_step,__rf_edges=split("{packed}"),0,0'
     advance = '__rf_step+=1 __rf_edges=__rf_pads[__rf_step]'
     if screens:
@@ -81,17 +96,17 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
         # Screen-only probes need no counter. Take the previous observation
         # before consuming the next mask, including on the final boundary.
         init = f'local __rf_pads,__rf_edges=split("{packed}")'
-        advance = '__rf_edges=deli(__rf_pads,1)'
+        advance = '__rf_edges=deli(__rf_pads)' if stacked else '__rf_edges=deli(__rf_pads,1)'
         clock = "if __rf_edges then extcmd('screen',1) end"
         start = finish = ''
-    elif audio and loop:
+    elif audio and stacked:
         # Pop in input order and use the remaining length as the clock.
         # Avoid a second counter and wrapper near the guest token limit.
-        stack = ','.join(reversed(packed.split(',')))
-        init = f'local __rf_pads,__rf_edges=split("{stack}")'
+        init = f'local __rf_pads,__rf_edges=split("{packed}")'
         clock = "if not __rf_edges then extcmd('audio_rec') end"
         advance = '__rf_edges=deli(__rf_pads)'
-        elapsed = "printh('retroflux:clock:r'..#__rf_pads)"
+        prefix = 'p' if stride == 2 else 'r'
+        elapsed = f"printh('retroflux:clock:{prefix}'..#__rf_pads)"
         start = ''
         finish = "extcmd('audio_end',1)"
     elif audio:
@@ -108,20 +123,27 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
     if checked:
         # The packed high bytes are valid only at the default repeat
         # settings. Reject any other delay or period before consuming input.
-        guard = 'assert(%0x5f5c==0) ' if audio and loop else 'if peek2(0x5f5c)!=0 then stop() end '
+        # Unary % is PICO-8's two-byte peek.
+        guard = 'assert(%0x5f5c==0) ' if stacked else 'if peek2(0x5f5c)!=0 then stop() end '
         advance = guard + advance
     if host is not None:
         # Read the previous result before checking completion, including
         # after a skipped draw. Observe the next odd step before input.
-        init += '\nlocal __rf_pending'
-        clock = "if __rf_pending then extcmd('screen',1) end"
-        start = "extcmd('screen',1) __rf_pending=true"
+        if stacked:
+            # Zero masks are truthy. Clear the pending word only after a
+            # completed draw, so a skipped draw remains observable.
+            start = "extcmd('screen',1)"
+        else:
+            init += '\nlocal __rf_pending'
+            clock = "if __rf_pending then extcmd('screen',1) end"
+            start = "extcmd('screen',1) __rf_pending=true"
     # Keep mask reads unless every reference calls btnp with a literal index.
     buttons = 'local e=(p or 0)==0 and __rf_edges or 0 return not b and e or e&1<<b!=0'
     if not screens and not re.search(rb'\bbtnp\b(?!\s*\(\s*[0-5]\s*[,\)])', code):
         buttons = 'return (p or 0)==0 and __rf_edges&1<<b!=0'
     unpack = '__rf_edges\\=256'
-    if audio and loop and not re.search(rb'\bbtnp\b(?!\s*\(\s*(?:[0-5]|[a-zA-Z_]\w*)\s*[,\)])', code):
+    if stacked and (_indexed_reads(lua, code) or (loop and not re.search(
+            rb'\bbtnp\b(?!\s*\(\s*(?:[0-5]|[a-zA-Z_]\w*)\s*[,\)])', code))):
         # Indexed reads can test the high byte directly. Screen probes
         # independently exercise the full mask implementation.
         buttons = 'return (p or 0)==0 and (__rf_edges or 0)&256<<b!=0'
@@ -151,9 +173,14 @@ end
             raise ValueError('expected a stable draw callback')
         edits = [(update.end(), update.end(), tick.encode())]
         if not host:
-            wrapper = (b" __rf_render() extcmd('screen',1) __rf_pending=false end "
-                       b"function __rf_render() ")
-            edits.append((draw.end(), draw.end(), wrapper))
+            pending = b'__rf_edges' if stacked else b'__rf_pending'
+            capture = b" extcmd('screen',1) " + pending + b"=false "
+            simple = _DELEGATE.match(lua, draw.end())
+            if simple:
+                edits.append((simple.end(), simple.end(), capture))
+            else:
+                wrapper = b' __rf_render()' + capture + b'end function __rf_render() '
+                edits.append((draw.end(), draw.end(), wrapper))
         for begin, stop, replacement in sorted(edits, reverse=True):
             lua = lua[:begin] + replacement + lua[stop:]
         return header + marker + prelude.encode() + lua + rest[end:]
@@ -171,7 +198,11 @@ end
             tick, elapsed = ' __rf_tick() ', '__rf_clock()'
         wrapper = f'{tick}__rf_update() {elapsed} end function __rf_update() '
         edits = [(m.start(), m.end(), yield_call) for m in flips]
-        edits.append((update.end(), update.end(), wrapper.encode()))
+        if delegate:
+            edits.append((update.end(), update.end(), tick.encode()))
+            edits.append((delegate.end(), delegate.end(), f' {elapsed} '.encode()))
+        else:
+            edits.append((update.end(), update.end(), wrapper.encode()))
         for begin, stop, replacement in sorted(edits, reverse=True):
             lua = lua[:begin] + replacement + lua[stop:]
         return header + marker + prelude.encode() + lua + rest[end:]

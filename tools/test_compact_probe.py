@@ -172,6 +172,31 @@ function _draw() printh('draw') end
                               or line.startswith(b'retroflux:clock:')],
                              [b'update', b'retroflux:clock:2', b'resume', b'retroflux:clock:4', b'draw'])
 
+    def test_delegated_callbacks_keep_paired_input_and_both_screen_schedules(self):
+        cart = HEADER + b'''scene={}
+function scene.step() printh('press:'..tostr(btnp"4")) end
+function scene.paint() cls(btn(4) and 7 or 1) end
+function _update() scene.step() end
+function _draw() scene.paint() end
+'''
+        for audio, host in ((True, None), (False, False), (False, True)):
+            with self.subTest(audio=audio, host=host), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                probe = instrument(cart, b'101010100000', 2, audio, screens=not audio,
+                                   checked=True, host=host)
+                (work / 'probe.p8').write_bytes(probe)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                self.assertIn(b'retroflux:complete:2', lines)
+                self.assertEqual([x for x in lines if x.startswith(b'press:')],
+                                 [b'press:true', b'press:false', b'press:false'])
+                if audio:
+                    self.assertEqual([x for x in lines if x.startswith(b'retroflux:clock:')],
+                                     [f'retroflux:clock:p{i}'.encode() for i in (2, 1, 0)])
+                else:
+                    self.assertEqual(len(list((work / 'out').glob('*.png'))), 6)
+
     def test_checked_loop_flip_observes_each_mask_once_and_finishes_inside_loop(self):
         cart = HEADER + b'''function _update60()
  local b=4

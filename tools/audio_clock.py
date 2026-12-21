@@ -65,12 +65,13 @@ def drive(output, fifo, steps):
             continue
         value = line[len(MARK):]
         if countdown is None:
-            countdown = value.startswith(b'r')
+            countdown = value[:1] if value.startswith((b'r', b'p')) else b''
         if countdown:
-            # A compact 60 Hz loop pops one packed mask per boundary.
-            if value != f'r{steps - previous - 1}'.encode():
+            # Each pop consumes one 60 Hz step or a pair at 30 Hz.
+            width = 2 if countdown == b'p' else 1
+            step = previous + width
+            if steps % width or value != countdown + str((steps - step) // width).encode():
                 raise ValueError('invalid remaining audio clock step')
-            step = previous + 1
         else:
             step = int(value)
         if stride is None:

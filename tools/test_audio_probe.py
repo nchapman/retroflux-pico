@@ -47,6 +47,14 @@ class AudioClockTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         audio_clock.drive(trace, fifo.fileno(), 3)
 
+    def test_remaining_pair_clock_paces_two_steps_per_mask(self):
+        with tempfile.TemporaryFile() as fifo:
+            fifo.write(bytes(8192))
+            fifo.seek(0)
+            trace = [audio_clock.MARK + v for v in (b'p2', b'p1', b'p0')] + [audio_clock.DONE + b'2']
+            self.assertEqual(audio_clock.drive(trace, fifo.fileno(), 6), 2)
+            self.assertEqual(fifo.tell(), 8192)
+
     def test_clock_drains_a_page_across_partial_reads(self):
         output = [audio_clock.MARK + str(i).encode() for i in (2, 4, 6)]
         output.append(audio_clock.DONE + b'2')
