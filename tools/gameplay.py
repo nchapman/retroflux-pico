@@ -45,10 +45,12 @@ def run(tool, folder, *args):
     return 'blocked'
 
 
-def status(video, audio, trial):
-    if 'differing' in (video, audio):
+def status(video, audio, trial, *, full=None):
+    if 'differing' in (video, audio, full):
         return 'differing'
-    if 'blocked' in (video, audio) or trial['steps_per_update'] != 1 or trial.get('compact'):
+    if trial['steps_per_update'] != 1 and full != 'matched':
+        return 'blocked'
+    if 'blocked' in (video, audio) or trial.get('compact'):
         return 'blocked'
     return 'matched'
 
@@ -77,7 +79,11 @@ def main():
         print(f"{name} at observation {event['frame']}: {event['event']}", flush=True)
         video = run('game_video.py', folder)
         audio = run('game_audio.py', folder, '--case', name, '--full')
-        outcome = status(video, audio, trial)
+        full = None
+        if video == 'matched' and trial['steps_per_update'] == 2 and not trial.get('compact'):
+            full = run('game_video.py', folder, '--host-steps')
+            print(f'{name}: full host video {full}', flush=True)
+        outcome = status(video, audio, trial, full=full)
         counts[outcome] += 1
         print(f'{name}: {outcome} (observable video {video}, paced audio {audio})', flush=True)
     print('Gameplay only:', ', '.join(f'{counts[k]} {k}' for k in ('matched', 'differing', 'blocked')))

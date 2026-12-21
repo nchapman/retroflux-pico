@@ -47,6 +47,16 @@ class VideoTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected 12'):
             play.screen_sequence(self.work, 12)
 
+    def test_full_step_captures_require_same_odd_steps_and_all_reviewed_draws(self):
+        reviewed = ['first', 'last']
+        frames = ['init', 'first', 'first', 'last']
+        video.verify_steps(reviewed, frames, frames.copy())
+        for changed in (frames[:-1], frames + ['extra'], ['other', *frames[1:]]):
+            with self.assertRaises(ValueError):
+                video.verify_steps(reviewed, frames, changed)
+        with self.assertRaises(ValueError):
+            video.verify_steps(reviewed[::-1], frames, frames)
+
     def test_no_offset_search_or_early_exit_at_30_hz(self):
         native = self.last + self.first + self.first + self.last
         self.assertEqual(video.compare(self.gif, native, 4, 2), (2, 0, 0, None))

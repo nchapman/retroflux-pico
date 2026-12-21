@@ -12,12 +12,13 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 
 from PIL import Image
 
 from game_audio import trial_route
 from game_inputs import routes
-from official_playtest import MODEL, mask
+from official_playtest import MODEL, mask, screen_sequence
 import pico8_capture as pico
 
 SIZE = 128
@@ -101,9 +102,39 @@ def compare(gif, native, steps, stride):
     return frames - different, different, pixels, first
 
 
+def verify_steps(reviewed, boundaries, host):
+    if len(boundaries) != 2 * len(reviewed) or boundaries != host:
+        raise ValueError('incomplete or inconsistent official host steps')
+    if host[1::2] != reviewed:
+        raise ValueError('official host steps disagree with reviewed observations')
+
+
+def compare_steps(path, masks, gif, native):
+    if hashlib.sha256(pico.DEFAULT.read_bytes()).hexdigest() != pico.PLAYER:
+        raise ValueError('unexpected PICO-8 player revision')
+    steps = len(masks)
+    reviewed = pico.frame_hashes(gif, steps // 2)
+    captures = []
+    with tempfile.TemporaryDirectory(dir=pico.PRIVATE) as tmp:
+        for half in (False, True):
+            work = Path(tmp) / ('host' if half else 'boundaries')
+            work.mkdir()
+            if pico.capture(pico.DEFAULT, work, path.read_bytes(), masks.hex().encode(),
+                            host_steps=half) != 2:
+                raise ValueError('unexpected official cadence')
+            stack = work / 'steps.tiff'
+            hashes, _ = screen_sequence(work / 'out', steps, stack)
+            captures.append(hashes)
+        verify_steps(reviewed, *captures)
+        print(f'Official boundaries and host steps agree: {steps}/{steps}, reviewed draws unchanged')
+        return compare(stack, native, steps, 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--trial', type=Path, required=True, help='private official playtest directory')
+    parser.add_argument('--host-steps', action='store_true',
+                        help='cross-check 30 Hz updates with independent official 60 Hz screenshots')
     args = parser.parse_args()
     os.umask(0o077)
     print('Replay:', shlex.join([sys.executable, '-B', *sys.argv]), flush=True)
@@ -112,12 +143,17 @@ def main():
     print('SDK font:', hashlib.sha256(Path(font).read_bytes()).hexdigest() if font else 'public fallback')
     steps = len(masks)
     print(f'After BIOS: input every {stride} step(s) from 1; observe {stride}..{steps} by {stride}')
-    print('Missing video coverage:', f'{steps // 2} odd host steps' if stride == 2 else 'none', flush=True)
+    print('Missing saved video coverage:', f'{steps // 2} odd host steps' if stride == 2 else 'none', flush=True)
     command = ['cargo', 'run', '--quiet', '--locked', '--release', '--example', 'game_video', '--', path]
     # Even-length holds were checked against the recording, so at 30 Hz
     # each mask pair already duplicates the first step as in game_audio.
     native = subprocess.check_output(command, input=masks, cwd=pico.ROOT, timeout=600)
-    matched, different, pixels, first = compare(gif, native, steps, stride)
+    if args.host_steps:
+        if stride != 2:
+            raise ValueError('expected 30 Hz trial')
+        matched, different, pixels, first = compare_steps(path, masks, gif, native)
+    else:
+        matched, different, pixels, first = compare(gif, native, steps, stride)
     print(f'Observable RGB565 frames: {matched} matched, {different} differing, 0 blocked; '
           f'{pixels} differing pixels')
     if first:

@@ -62,8 +62,11 @@ def read_inputs(cart, recording, steps):
     return pads(data['changes'], steps), info['checksum']
 
 
-def instrument(cart, inputs):
+def instrument(cart, inputs, *, host_steps=None):
     pre, post = Path(__file__).with_suffix('.lua').read_bytes().split(b'-- @CART@')
+    if host_steps is not None:
+        post = Path(__file__).with_name('step_capture.lua').read_bytes()
+        post = post.replace(b'@HALF@', b'true' if host_steps else b'false')
     header, marker, rest = cart.replace(b'\r\n', b'\n').partition(b'__lua__\n')
     if not marker or b'__rf_' in rest or re.search(rb'(?mi)^\s*#include\b', rest):
         raise ValueError('expected a standalone callback cart with no reserved __rf_ names')
@@ -118,7 +121,7 @@ def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False):
     return result.read_bytes()
 
 
-def capture(binary, work, cart, inputs, *, screens=False, compact=None):
+def capture(binary, work, cart, inputs, *, screens=False, compact=None, host_steps=None):
     (work/'home').mkdir()
     (work/'out').mkdir()
     (work/'game.p8.png').write_bytes(cart)
@@ -129,7 +132,7 @@ def capture(binary, work, cart, inputs, *, screens=False, compact=None):
     if compact:
         probe = compact_copy(work, source, inputs, compact, screens=screens)
     else:
-        probe = instrument(source, inputs)
+        probe = instrument(source, inputs, host_steps=host_steps)
         if screens:
             probe = screen_hook(probe)
     (work/'probe.p8').write_bytes(probe)

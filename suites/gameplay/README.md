@@ -66,8 +66,15 @@ from raw sample zero, then compares every SDK sample. A different onset may
 also print a diagnostic after alignment but **cannot** pass the raw comparison.
 An unstable reference is blocked. The video command checks the selected moves,
 recording, player pin and saved RGB hashes before comparing all RGB565 pixels
-through the last observed frame. At 30 Hz only the end of each input pair is
-observable. No comparison infers physical input timing or missing frames.
+through the last observed frame. A saved 30 Hz trial observes only the end of
+each input pair. For noncompact 30 Hz trials the batch additionally runs
+`python -B tools/game_video.py --trial "$TRIAL" --host-steps` when the saved
+observations match. This takes fresh official screenshots before each update
+and after each draw, then independently captures every 60 Hz step with the
+same cart callbacks running on even steps. Both runs must agree in full RGB
+on every step and preserve every saved draw. Only then does it compare every
+SDK step in RGB565. Missing or inconsistent screens block coverage; no frame
+is duplicated to fill gaps. This does not establish physical input timing.
 
 Use `--screens` when generating trials to capture numbered PNGs at update
 boundaries instead of GIF flips. `review.tiff` stores one lossless page per

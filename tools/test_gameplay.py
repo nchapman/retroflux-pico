@@ -34,6 +34,10 @@ class GameplayTests(unittest.TestCase):
         self.assertEqual(gameplay.status('matched', 'matched', trial), 'matched')
         for other in ({'steps_per_update': 2}, {'compact': 1}):
             self.assertEqual(gameplay.status('matched', 'matched', trial | other), 'blocked')
+        slow = {'steps_per_update': 2}
+        self.assertEqual(gameplay.status('matched', 'matched', slow, full='matched'), 'matched')
+        self.assertEqual(gameplay.status('matched', 'matched', slow, full='blocked'), 'blocked')
+        self.assertEqual(gameplay.status('matched', 'matched', slow, full='differing'), 'differing')
         self.assertEqual(gameplay.status('matched', 'blocked', trial), 'blocked')
         self.assertEqual(gameplay.status('differing', 'blocked', trial), 'differing')
         self.assertEqual(gameplay.status('matched', 'differing', trial), 'differing')
