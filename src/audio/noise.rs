@@ -32,7 +32,6 @@ struct Walk {
 impl Walk {
     fn sample(&mut self, stream: &mut Stream, voice: &Voice) -> i32 {
         let step = u32::from(voice.delta());
-        let volume = (voice.volume * 7.0) as i32;
         self.level = self.level.clamp(-6143, 6143);
         // A key-zero drop at speed 194 sweeps one phase unit per tick.
         // Below 79 the walk narrows by 30 per step. Below 50 only the
@@ -50,7 +49,8 @@ impl Walk {
         // by phase (rather than time) reveals a quadratic, modulo 8192.
         let p = u32::from(self.phase & 8191) + 209;
         if ((p * p + 8192 - 3472) & 8191) * 3 < step + 498 {
-            self.level += stream.centered(6143) * volume / 7;
+            // Impulses feed back into the walk before mixer quantization.
+            self.level += stream.centered(6143) * voice.volume_256() / (7 * 256);
         }
         self.phase = self.phase.wrapping_add(step as u16);
         // The highest keys attenuate in 1/80 steps. Narrow the voice
@@ -65,7 +65,7 @@ impl Walk {
             60..=62 => 74,
             _ => 73,
         };
-        i32::from(((self.level >> 6) * volume * 15 * gain / 80) as i16)
+        i32::from(((self.level >> 6) * voice.mixer_level() * 15 * gain / (384 * 80)) as i16)
     }
 }
 
@@ -81,8 +81,8 @@ impl Buffer {
     }
 
     pub fn start(&mut self, stream: &mut Stream, voice: &Voice, phase: u16) {
+        // Restart pitch phase, but keep both the walk level and its half-rate clock.
         self.walk.phase = phase;
-        self.walk.hold = false;
         self.samples.clear();
         self.fill(stream, voice);
         // The hidden first sample has zero attack gain, but consumes a draw.

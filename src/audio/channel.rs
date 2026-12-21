@@ -42,9 +42,9 @@ impl Controls {
     }
 
     #[inline]
-    fn pcm(&self, signal: f32) -> i32 {
+    fn pcm(distort: u8, signal: f32) -> i32 {
         let x = (signal.clamp(-0.99, 0.99) * 32768.0) as i32;
-        let quantized = match self.distort {
+        let quantized = match distort {
             0 => return x,
             0x10 if x < 0 => x - 4096,
             _ => x,
@@ -303,8 +303,21 @@ impl Cursor {
     }
 }
 
+// A desktop tick's first sample belongs to the next output interval.
+// Save the preview and controls, but draw from the shared stream only
+// when that interval is actually mixed.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct PendingNoise {
+    following: Voice,
+    gain: f32,
+    forced: [bool; 4],
+    distort: u8,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(super) struct Channel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_noise: Option<PendingNoise>,
     pub main: Cursor,
     pub music: bool,
     // Only pre-split checkpoints can have a suspended music track.
@@ -431,7 +444,8 @@ impl Channel {
             return false;
         }
         let silent = self.voice.silent();
-        if self.delay.unwrap_or_default() != 0
+        if self.pending_noise.is_some()
+            || self.delay.unwrap_or_default() != 0
             || self.fade > 0.0
             || silent.changed(&self.voice)
             || !self.effects.settled(control.forced)
@@ -477,6 +491,15 @@ impl Channel {
                     release: self.release,
                 },
             );
+            if self.delay.is_some() && self.fade <= 0.0 {
+                self.pending_noise = Some(PendingNoise {
+                    following,
+                    gain,
+                    forced: control.forced,
+                    distort: control.distort,
+                });
+                return 0.0;
+            }
             self.noise_buffer.boundary(&mut noise.1, voice, &following);
         }
         self.noise_buffer.output(voice.music, gain)
@@ -490,6 +513,17 @@ impl Channel {
         noise: &mut Noise,
         paused: bool,
     ) -> i32 {
+        if let Some(pending) = self.pending_noise.take() {
+            self.noise_buffer
+                .boundary(&mut noise.1, &self.voice, &pending.following);
+            let signal = self.noise_buffer.output(self.voice.music, pending.gain);
+            let filtered = self.effects.process(signal, pending.forced.map(f32::from));
+            self.delay = Some(if pending.distort == 0 {
+                (filtered * 32768.0) as i16
+            } else {
+                Controls::pcm(pending.distort, filtered) as i16
+            });
+        }
         let mut next = self.voice.silent();
         let mut signal = 0.0;
         if !paused {
@@ -512,6 +546,9 @@ impl Channel {
             next.phase = next.phase.fract();
         }
         self.voice = next;
+        if self.pending_noise.is_some() {
+            return i32::from(self.delay.unwrap_or_default());
+        }
         let mut sends = self.voice.sends();
         if self.fade > 0.0 {
             let plain = self.voice.plain() && self.tail.plain();
@@ -551,7 +588,7 @@ impl Channel {
             // its full range intact for the pair compressor.
             (filtered * 32768.0) as i16 as i32
         } else {
-            control.pcm(filtered)
+            Controls::pcm(control.distort, filtered)
         };
         match &mut self.delay {
             Some(last) => i32::from(std::mem::replace(last, pcm as i16)),

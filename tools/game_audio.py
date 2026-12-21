@@ -163,7 +163,7 @@ def main():
             if (not paced or type(compact) is not int or compact not in (1, 2)
                     or report.get('shrink_revision') != pico.SHRINK_REVISION):
                 raise ValueError('invalid compact audio settings')
-            print('Compact diagnostic: default repeats, clock at next input boundary')
+            print('Compact diagnostic: default repeats, clock before flip or draw')
     else:
         path, cart, inputs, checksum = route(args.case, case, args.steps)
     args.steps = len(inputs) // 2

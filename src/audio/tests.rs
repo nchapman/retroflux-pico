@@ -492,6 +492,55 @@ fn official_noise_pitch_impulses_and_tick_crossfades() {
 }
 
 #[test]
+fn desktop_music_noise_waits_for_the_new_callbacks_sfx_draws() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[64, 65, 2, 67]);
+    ram[SOUND + 136..SOUND + 138].copy_from_slice(&[132, 7]);
+    ram[SOUND + 136 + 65] = 80;
+    ram[SOUND..SOUND + 2].copy_from_slice(&[164, 71]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[6, 0, 0]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 2196];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!([pcm[1][0], pcm[2195][0]], [-14, -1845]);
+    // Save at the boundary, before the next noise tick consumes any draws.
+    let mut restored: Audio = serde_json::from_slice(&serde_json::to_vec(&audio).unwrap()).unwrap();
+    // Launch the effect on update 7 of the paced official probe.
+    audio.call(&ram, "sfx", &[0, 3 * ONE]);
+    audio.render_into(&ram, &mut pcm);
+    restored.call(&ram, "sfx", &[0, 3 * ONE]);
+    let mut replay = [[0; 2]; 2196];
+    restored.render_into(&ram, &mut replay);
+    assert_eq!(replay, pcm);
+    assert_eq!(
+        [0, 1, 4, 104, 204, 366, 554, 854, 1098, 1164, 2195].map(|i| pcm[i][0]),
+        [
+            -1620, -1609, 75, 4320, 104, -1177, 4720, 1275, -3405, -2250, 3195
+        ]
+    );
+}
+
+#[test]
+fn desktop_noise_fade_preserves_subunit_volume_for_impulses_and_output() {
+    // Official paced capture: poke(0x3200,132,67) poke(0x3241,130) sfx(0,1)
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[132, 67]);
+    ram[SOUND + 65] = 130;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let mut pcm = vec![[0; 2]; 10001];
+    audio.render_into(&ram, &mut pcm);
+    assert!(pcm[..207].iter().all(|&sample| sample == [0; 2]));
+    assert_eq!(
+        [207, 230, 366, 999, 1597, 2907, 4941, 8784, 8785, 10000].map(|i| pcm[i][0]),
+        [1, 1, 2, -35, 11, 73, -187, -296, -335, 55]
+    );
+}
+
+#[test]
 fn desktop_noise_drop_crosses_both_low_pitch_thresholds() {
     // Key zero advances by 194 phase units. At speed 194 the drop
     // sweeps every integer step down to one, one per tick.
@@ -508,6 +557,23 @@ fn desktop_noise_drop_crosses_both_low_pitch_thresholds() {
     assert_eq!(
         [79, 78, 72, 60, 52, 51, 50, 49, 30, 2].map(|step| pcm[(194 - step) * 183 + 88][0]),
         [660, 570, -30, 900, -1290, -90, 210, 120, 150, -1830]
+    );
+}
+
+#[test]
+fn desktop_noise_keeps_the_half_rate_clock_across_a_rest() {
+    // One 183-sample tick leaves the next noise attack on the held half.
+    let mut ram = square();
+    ram[SOUND..SOUND + 6].copy_from_slice(&[140, 9, 0, 0, 140, 9]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 0, 0]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let mut pcm = [[0; 2]; 549];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [366, 367, 368, 369, 399, 430, 431, 432, 500, 548].map(|i| pcm[i][0]),
+        [0, 30, 43, 2, -3898, -4320, -5040, -5040, 1200, -5760]
     );
 }
 

@@ -121,6 +121,24 @@ function _update60() cls(btnp(4) and 7 or 0) end
             self.assertEqual(record_paced(DEFAULT, work, data, 60, compact=True), 1)
             self.assertEqual(len(read_pcm(work / 'probe_0.wav')), 10 * BUFFER * 2)
 
+    def test_audio_clock_precedes_draw_and_the_next_update(self):
+        cart = HEADER + b'''function _update()
+ printh('update')
+ flip()
+ printh('resume')
+end
+function _draw() printh('draw') end
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / 'home').mkdir()
+            (work / 'out').mkdir()
+            (work / 'probe.p8').write_bytes(instrument(cart, b'00' * 4, 2, True))
+            lines = run(DEFAULT, work, 'probe.p8', 5)
+            self.assertEqual([line for line in lines if line in (b'update', b'resume', b'draw')
+                              or line.startswith(b'retroflux:clock:')],
+                             [b'update', b'retroflux:clock:2', b'resume', b'retroflux:clock:4', b'draw'])
+
     def test_inputs_across_flip_and_update_boundaries(self):
         cart = HEADER + b'''function sample()
  printh('mask:'..btn()..':'..btnp()..':'..tostr(btnp(5))..':'..tostr(btnp(5,1)))

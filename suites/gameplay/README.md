@@ -81,8 +81,8 @@ Near the token limit, optional `--compact 1` (60 Hz) or `--compact 2` (30 Hz)
 requires `SHRINKO8` pointing to `shrinko8.py` in a clean, trusted checkout of
 `c5e9977500f611742b933345b8224fb7be2ac382`. This minifies the private
 instrumented copy only. It assumes a stable named update, direct standalone
-`flip()` calls and default button repeat settings; its audio clock runs at the
-next input boundary rather than immediately after the update. These are
+`flip()` calls and default button repeat settings; its audio clock runs just before a
+standalone flip or on return from the update, before drawing. These are
 **diagnostics**, not proof of controller parity. The same tool is needed to
 recapture compact audio. The SDK always loads the original PNG.
 

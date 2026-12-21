@@ -3,8 +3,7 @@
 This is not native input. Only the default btnp delay and period are modeled;
 changes to the repeat registers are not tracked. Direct standalone flip() calls
 inside callbacks also advance the input. Audio reports each elapsed interval
-at the next boundary (after the draw/flip, before the next input), not at the
-return from _update. Check repeatability, completion and output length.
+before a guest flip or on return from the update, before drawing. Check repeatability, completion and output length.
 """
 import re
 
@@ -71,11 +70,10 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *, screens=
         start = finish = ''
     elif audio:
         step = '__rf_step' if stride == 1 else '__rf_step*2'
-        clock = f"if __rf_step==0 then extcmd('audio_rec') else printh('retroflux:clock:'..{step}) end"
-        start = ''
-        # Yield once without running guest code so the host can drain the last
-        # clock's buffer before the desktop player closes the WAV.
-        finish = "flip() extcmd('audio_end',1)"
+        elapsed = f"printh('retroflux:clock:'..{step})"
+        clock = ''
+        start = "if __rf_step==1 then extcmd('audio_rec') end"
+        finish = "extcmd('audio_end',1)"
     else:
         # Keep the unminified capture commands compatible with screen_hook.
         clock = ''
@@ -103,7 +101,22 @@ end
  poke(0x5f4c,__rf_edges)
  __rf_edges\\=256
 '''
-    sites = [update.end(), *(m.end() for m in _FLIP.finditer(code))]
+    flips = list(_FLIP.finditer(code))
+    if audio:
+        # Print before yielding, not on resume: otherwise the next update
+        # can launch an effect before the host services the previous clock.
+        if flips:
+            prelude += ('function __rf_tick()' + tick + 'end\n'
+                        f'function __rf_clock() {elapsed} end\n'
+                        'function __rf_flip() __rf_clock() flip() __rf_tick() end\n')
+            tick, elapsed = ' __rf_tick() ', '__rf_clock()'
+        wrapper = f'{tick}__rf_update() {elapsed} end function __rf_update() '
+        edits = [(m.start(), m.end(), b'__rf_flip()') for m in flips]
+        edits.append((update.end(), update.end(), wrapper.encode()))
+        for begin, stop, replacement in sorted(edits, reverse=True):
+            lua = lua[:begin] + replacement + lua[stop:]
+        return header + marker + prelude.encode() + lua + rest[end:]
+    sites = [update.end(), *(m.end() for m in flips)]
     if len(sites) > 1:
         prelude += 'function __rf_tick()' + tick + 'end\n'
         tick = ' __rf_tick() '

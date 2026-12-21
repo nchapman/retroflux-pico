@@ -98,6 +98,16 @@ impl Voice {
             && (matches!(self.instrument, 0..=5 | 7) || self.console_noise)
     }
 
+    // The oscillator uses eight fractional bits per volume step. The
+    // mixer converts this to 384 units per step, truncating a second time.
+    pub fn volume_256(&self) -> i32 {
+        (self.volume * 1792.0 + 0.0002) as i32
+    }
+
+    pub fn mixer_level(&self) -> i32 {
+        self.volume_256() * 3 / 2
+    }
+
     // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
     // truncation at the oscillator, gain and volume stages separately.
     fn plain_sample(&self, gain: f32) -> f32 {
@@ -119,7 +129,7 @@ impl Voice {
         };
         // Fractional levels first truncate to 8 fractional bits, then
         // to the mixer's 384 units per volume step.
-        let level = i64::from((self.volume * 1792.0 + 0.0002) as i32) * 3 / 2;
+        let level = i64::from(self.mixer_level());
         let mixed = if self.instrument == 7 {
             sample
         } else {
