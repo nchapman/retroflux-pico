@@ -93,6 +93,11 @@ pub(super) enum Op {
     Yield,
 }
 
+struct CallbackWait {
+    after_draw: usize,
+    before_update: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Function {
     pub params: Vec<Name>,
@@ -101,7 +106,7 @@ pub(super) struct Function {
     pub ops: Vec<Op>,
     pub cycles: Vec<u32>,
 }
-pub(crate) struct Program(pub(super) Vec<Function>);
+pub(crate) struct Program(pub(super) Vec<Function>, Option<CallbackWait>);
 
 // These are guest-level library functions so callbacks (including yields)
 // run on the ordinary guest stack. Iteration tolerates deleting the current item.
@@ -129,10 +134,15 @@ end
 "#;
 
 impl Program {
+    pub(super) fn wait_destination(&self, pc: usize) -> Option<usize> {
+        let wait = self.1.as_ref()?;
+        (pc == wait.after_draw).then_some(wait.before_update)
+    }
+
     pub fn compile(source: &[u8]) -> Result<Self, String> {
         let mut chunk = syntax::parse(HELPERS)?;
         chunk.extend(syntax::parse(source)?);
-        let mut program = Self(Vec::new());
+        let mut program = Self(Vec::new(), None);
         program.function(&[], &chunk)?;
         specialize(&mut program.0, 0, &mut vec![]);
         for function in &mut program.0 {
@@ -165,7 +175,7 @@ impl Program {
         };
         c.statements(body)?;
         if index == 0 {
-            c.callbacks();
+            c.program.1 = Some(c.callbacks());
         }
         c.emit(Op::Mark);
         c.emit(Op::Return);
@@ -411,7 +421,7 @@ impl Compiler<'_> {
         self.patch(skip);
     }
     // Yield before a 30 Hz update and after each draw opportunity.
-    fn callbacks(&mut self) {
+    fn callbacks(&mut self) -> CallbackWait {
         self.callback("_init");
         let start = self.ops.len();
         self.emit(Op::Load("_update60".into()));
@@ -421,14 +431,20 @@ impl Compiler<'_> {
         let draw = self.emit(Op::Jump(0, 0));
         self.patch(slow);
         self.emit(Op::Yield);
-        self.emit(Op::Sample(Poll::Update30));
+        let before_update = self.emit(Op::Sample(Poll::Update30));
         self.callback("_update");
         self.patch(draw);
         let gate = self.emit(Op::DrawGate(0));
         self.callback("_draw");
         self.patch(gate);
         self.emit(Op::Yield);
-        self.emit(Op::Jump(start, 0));
+        let after_draw = self.emit(Op::Jump(start, 0));
+        // Only the loop back edge, _update60 lookup, branch and yield run
+        // between these saved PCs. Keep that path free of guest mutations.
+        CallbackWait {
+            after_draw,
+            before_update,
+        }
     }
     fn finish_loop(&mut self) {
         for at in self.breaks.pop().unwrap_or_default() {

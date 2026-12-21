@@ -763,6 +763,27 @@ fn skipped_update_does_not_latch_p1() {
 
 #[cfg(feature = "profile")]
 #[test]
+fn only_the_empty_wait_between_draw_and_update_skips_collection() {
+    use native_retroflux_pico::profile;
+    let mut host = load(
+        br#"
+        local items={{1}}
+        function _draw()
+            add(items,{2})
+            if #items==3 then _update60=function() items[1]=nil end end
+        end
+    "#,
+    );
+    // BIOS, init, draw, wait, draw installs _update60, then two active steps.
+    for expected in [0, 1, 1, 0, 1, 1, 1] {
+        profile::take();
+        host.run_frames(1).unwrap();
+        assert!(profile::take().contains(&("vm.collections", expected)));
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
 fn counts_guest_updates_separately_from_host_calls() {
     use native_retroflux_pico::profile;
     let mut host = load(DRAW);

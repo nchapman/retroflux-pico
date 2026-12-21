@@ -355,6 +355,14 @@ impl Vm {
         Ok(())
     }
     pub fn run(&mut self, program: &Program, devices: &mut impl Devices) -> Answer<()> {
+        // A previous yield (or restore) already collected the heap. If we
+        // only test for _update60 and yield again, roots and edges are unchanged.
+        let wait = match self.frames.as_slice() {
+            [frame] if frame.function == 0 && frame.scopes.is_empty() => {
+                program.wait_destination(frame.pc)
+            }
+            _ => None,
+        };
         // Initialization may scan the entire map or generate thousands of
         // particles in one tick. Keep work finite even for non-yielding carts.
         self.fuel = 24_000_000;
@@ -390,7 +398,11 @@ impl Vm {
         }
         #[cfg(feature = "profile")]
         crate::profile::Counter::Fuel.add((24_000_000 - self.fuel) as u64);
-        self.collect()?;
+        if !matches!((wait, self.frames.as_slice()), (Some(pc), [frame])
+            if frame.function == 0 && frame.pc == pc)
+        {
+            self.collect()?;
+        }
         Ok(())
     }
     fn execute(&mut self, program: &Program, devices: &mut impl Devices, op: &Op) -> Answer<bool> {

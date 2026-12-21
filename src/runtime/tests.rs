@@ -58,6 +58,43 @@ fn check_all(source: &[u8], expected: &[Value]) {
 }
 
 #[test]
+fn callback_waits_match_collecting_after_every_yield() {
+    let program = Program::compile(
+        br#"
+        local n,items=0,{}
+        function _draw()
+            n+=1
+            items[1]={n}
+            if n==2 then flip() end
+            if n==3 then _update60=function() items[1]=nil _update60=nil end end
+            printh(n,tostr(items[1]))
+        end
+    "#,
+    )
+    .unwrap();
+    let mut normal = Vm::new();
+    let mut reference = Vm::new();
+    normal.install().unwrap();
+    reference.install().unwrap();
+    let mut actual = Output::default();
+    let mut expected = Output::default();
+    for step in 1..=12 {
+        normal.run(&program, &mut actual).unwrap();
+        reference.run(&program, &mut expected).unwrap();
+        reference.collect().unwrap();
+        assert_eq!(actual.0, expected.0);
+        assert_eq!(normal.fuel, reference.fuel);
+        let state = serde_json::to_vec(&normal).unwrap();
+        assert!(
+            state == serde_json::to_vec(&reference).unwrap(),
+            "step {step}"
+        );
+        normal = serde_json::from_slice(&state).unwrap();
+        normal.validate(&program).unwrap();
+    }
+}
+
+#[test]
 fn deep_captures_share_mutations_across_collection_and_restore() {
     let program = Program::compile(
         br#"
