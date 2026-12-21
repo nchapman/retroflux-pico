@@ -9,7 +9,12 @@ function _init()
  local update,draw=_update,_draw
  __rf_stride=2
  local due=true
+ local pending=false
  local function tick()
+  -- A missed draw still has an observable screen at the next tick.
+  -- Read it before even the completion check, without forcing a draw.
+  if pending then extcmd('screen',1) end
+  pending=true
   if __rf_step>#__rf_pads/2 then
    printh('retroflux:complete:2')
    stop()
@@ -27,6 +32,7 @@ function _init()
  local function render()
   if due then draw() end
   extcmd('screen',1)
+  pending=false
   if (_update60 or _update)!=tick or _draw!=render then stop('changed callbacks') end
  end
  if @HALF@ then _update60=tick else _update=tick end

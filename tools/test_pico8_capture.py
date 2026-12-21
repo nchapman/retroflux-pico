@@ -67,6 +67,42 @@ function _draw() cls(3) end
             self.assertIn(b'retroflux:complete:1', lines)
             self.assertEqual(lines.count(b'press'), 2)
 
+    def test_host_steps_observe_the_framebuffer_even_when_draw_is_skipped(self):
+        source = b'''pico-8 cartridge // http://www.pico-8.com
+version 42
+__lua__
+n=0
+function _init() cls(0) end
+function _update() n+=1 cls(n) end
+function _draw() cls(7) end
+'''
+        # Drive the original fixture's public callbacks explicitly. Omit
+        # draws on updates one and three, including the last boundary.
+        expected = [(0, 0, 0), (29, 43, 83), (29, 43, 83),
+                    (255, 241, 232), (255, 241, 232), (0, 135, 81)]
+        for half in (False, True):
+            with self.subTest(half=half), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                data = instrument(source, b'00' * 6, host_steps=half)
+                data += b'''
+_init()
+for i=1,3 do
+ if _update60 then _update60() _draw() end
+ (_update60 or _update)()
+ if i==2 then _draw() end
+end
+(_update60 or _update)()
+'''
+                (work / 'probe.p8').write_bytes(data)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                self.assertIn(b'retroflux:complete:2', lines)
+                self.assertEqual(len(list((work / 'out').glob('*.png'))), len(expected))
+                for i, rgb in enumerate(expected):
+                    with Image.open(work / 'out' / f'probe_{i}.png') as frame:
+                        self.assertEqual(frame.convert('RGB').getpixel((0, 0)), rgb)
+
     def test_callback_installed_by_init_samples_odd_steps(self):
         source = b'''pico-8 cartridge // http://www.pico-8.com
 version 42

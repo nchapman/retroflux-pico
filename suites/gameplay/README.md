@@ -70,7 +70,9 @@ through the last observed frame. A saved 30 Hz trial observes only the end of
 each input pair. For noncompact 30 Hz trials the batch additionally runs
 `python -B tools/game_video.py --trial "$TRIAL" --host-steps` when the saved
 observations match. This takes fresh official screenshots before each update
-and after each draw, then independently captures every 60 Hz step with the
+and after each draw. If the player skips a draw, the probe reads the live
+screen on entry to the next tick, before any input or completion check.
+It then independently captures every 60 Hz step with the
 same cart callbacks running on even steps. Both runs must agree in full RGB
 on every step and preserve every saved draw. Only then does it compare every
 SDK step in RGB565. Missing or inconsistent screens block coverage; no frame
