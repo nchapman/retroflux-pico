@@ -30,6 +30,27 @@ fn run(program: &Program) -> (Vec<Vec<Value>>, usize) {
 }
 
 #[test]
+fn cached_field_reads_recheck_the_key_after_a_slot_moves() {
+    let program = Program::compile(
+        br#"
+        local function read(t) return t.abcdefghx end
+        local t={abcdefghx=1,abcdefghy=2}
+        printh(read(t))
+        t.abcdefghx=nil
+        printh(read(t))
+        t.abcdefghx=3
+        printh(read(t))
+        printh(read({abcdefghx=4,[false]=5}))
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&program).0,
+        [Value::int(1), Value::Nil, Value::int(3), Value::int(4)].map(|v| vec![v])
+    );
+}
+
+#[test]
 fn rawlen_counts_bytes_and_ignores_table_fallbacks() {
     let program = Program::compile(
         br#"local a=setmetatable({5,false,9},{__len=function() return 42 end})

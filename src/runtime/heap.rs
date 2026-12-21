@@ -104,10 +104,9 @@ impl Table {
     #[inline]
     fn global_slot(&self, global: &Global) -> Option<usize> {
         let slot = global.slot.get();
-        if self
-            .fields
-            .get(slot)
-            .is_some_and(|(key, _)| *key == global.key)
+        if let Some((Value::Bytes(key), _)) = self.fields.get(slot)
+            && let Value::Bytes(name) = &global.key
+            && key == name
         {
             return Some(slot);
         }
