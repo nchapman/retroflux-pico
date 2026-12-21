@@ -56,9 +56,14 @@ function f() obj.flip() obj:flip() myflip() obj.flip=true end
         self.assertNotIn(b'rec_frames', screen_hook(out))
 
     def test_checked_replay_rejects_unverified_boundaries(self):
-        for cart in (CART + b'local f=flip', CART.replace(b'() end', b'() flip() end')):
+        repeat = CART.replace(b'() end', b'() repeat\n flip()\n until true end')
+        for cart in (CART + b'local f=flip', CART.replace(b'() end', b'() flip() end'),
+                     repeat + b'local alias=flip',
+                     repeat.replace(b' flip()', b' if (x) flip()')):
             with self.assertRaisesRegex(ValueError, 'flip'):
                 instrument(cart, b'0000', 1, True, checked=True)
+        with self.assertRaisesRegex(ValueError, 'flip'):
+            instrument(repeat.replace(b'_update60', b'_update'), b'0000', 2, True, checked=True)
         with self.assertRaisesRegex(ValueError, 'paired'):
             instrument(CART.replace(b'_update60', b'_update'), b'0100', 2, True, checked=True)
         with self.assertRaisesRegex(ValueError, 'draw'):
@@ -196,6 +201,39 @@ function _draw() scene.paint() end
                                      [f'retroflux:clock:p{i}'.encode() for i in (2, 1, 0)])
                 else:
                     self.assertEqual(len(list((work / 'out').glob('*.png'))), 6)
+
+    def test_checked_repeat_yields_clock_every_resume_and_update(self):
+        cart = HEADER + b'''function _update60()
+ local n=0
+ repeat
+  printh("mask:"..btn())
+  n+=1
+  flip()
+ until n==2
+ repeat
+  printh("mask:"..btn())
+  cls(3)
+  flip()
+ until true
+end
+function _draw() printh("mask:"..btn()) cls(4) end
+'''
+        for audio in (True, False):
+            with self.subTest(audio=audio), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                data = instrument(cart, b'0102040810', 1, audio, screens=not audio, checked=True)
+                (work / 'probe.p8').write_bytes(data)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                self.assertIn(b'retroflux:complete:1', lines)
+                self.assertEqual([x for x in lines if x.startswith(b'mask:')],
+                                 [b'mask:1', b'mask:2', b'mask:4', b'mask:8', b'mask:16'])
+                if audio:
+                    self.assertEqual([x for x in lines if x.startswith(b'retroflux:clock:')],
+                                     [f'retroflux:clock:{i}'.encode() for i in range(1, 6)])
+                else:
+                    self.assertEqual(len(list((work / 'out').glob('*.png'))), 5)
 
     def test_checked_loop_flip_observes_each_mask_once_and_finishes_inside_loop(self):
         cart = HEADER + b'''function _update60()

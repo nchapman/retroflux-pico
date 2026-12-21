@@ -21,6 +21,18 @@ _FLIP = re.compile(rb'(?<![\w.:])flip\s*\(\s*\)')
 _DELEGATE = re.compile(rb'\s*[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*\s*\(\s*\)\s*(?=end\b)')
 
 
+def _repeat_flips(lua, code, flips):
+    # At the end of a repeat body, resume and sample the next mask
+    # before the until condition. Reject aliases and conditional calls.
+    if not flips or len(flips) != len(re.findall(rb'\bflip\b', code)):
+        return False
+    for call in flips:
+        start = lua.rfind(b'\n', 0, call.start()) + 1
+        if lua[start:call.start()].strip() or not re.match(rb'[ \t]*\n\s*until\b', lua[call.end():]):
+            return False
+    return True
+
+
 def _indexed_reads(lua, code):
     for ref in re.finditer(rb'\bbtnp\b', code):
         if not re.match(rb"""\s*(?:\(\s*[0-5]\s*[,)]|"[0-5]"|'[0-5]')""", lua[ref.end():]):
@@ -81,7 +93,8 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
     stacked = (audio and loop) or (delegate and (audio or (screens and checked)))
     pads = bytes.fromhex(inputs.decode())
     if checked:
-        if not loop and re.search(rb'\bflip\b', code):
+        if (not loop and re.search(rb'\bflip\b', code)
+                and not (stride == 1 and _repeat_flips(lua, code, flips))):
             raise ValueError('explicit flip not supported in checked replay')
         if stride == 2 and pads[::2] != pads[1::2]:
             raise ValueError('expected paired 30 Hz inputs')
