@@ -118,8 +118,12 @@ python -B tools/game_video.py --trial "$TRIAL" --host-steps
 python -B tools/game_audio.py --trial "$TRIAL" --case "$CASE" --full --checked-compact
 ```
 
-These require paired 30 Hz masks, reject explicit flips, and check the live
-repeat delay and period before accepting each packed input. Nondefault
+These require paired 30 Hz masks and check the live repeat delay and period
+before accepting each packed input. Checked replay permits one direct 60 Hz
+`flip()` site as the sole statement of a `do … end` body. Every such yield
+clocks the previous mask and consumes the next on resume. The compact
+audio clock reports masks remaining, which must count down by one to zero
+without gaps. Other explicit flip patterns stay blocked. Nondefault
 registers prevent completion. Two fresh official screen sequences must agree
 on every host step. At 30 Hz a separate guarded native run must reproduce
 all reviewed draws; both full-step runs use the two native schedules above

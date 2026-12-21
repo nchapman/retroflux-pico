@@ -1,7 +1,7 @@
 """Optional small diagnostic hook for stable, named PICO-8 callbacks.
 
 This is not native input. Only the default btnp delay and period are modeled;
-checked replay rejects changed repeat registers and explicit flips. In diagnostic mode flip() calls
+checked replay rejects changed repeat registers and ambiguous flips. Direct flip() calls
 inside callbacks also advance the input. Audio reports each elapsed interval
 before a guest flip or on return from the update, before drawing. Check repeatability, completion and output length.
 """
@@ -58,9 +58,16 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
         raise ValueError('cannot instrument a replacement flip function')
     if host is not None and not (checked and screens and stride == 2):
         raise ValueError('host capture requires checked 30 Hz screens')
+    flips = list(_FLIP.finditer(code))
+    # Only inline a standalone yield: expanding a call inside an expression
+    # or a one-line conditional could move the clock outside its branch.
+    loop = (stride == 1 and len(flips) == 1
+            and re.search(rb'\bdo\s*$', code[:flips[0].start()]) is not None
+            and re.match(rb'\s*end\b', code[flips[0].end():]) is not None
+            and len(re.findall(rb'\bflip\b', code)) == 1)
     pads = bytes.fromhex(inputs.decode())
     if checked:
-        if re.search(rb'\bflip\b', code):
+        if not loop and re.search(rb'\bflip\b', code):
             raise ValueError('explicit flip not supported in checked replay')
         if stride == 2 and pads[::2] != pads[1::2]:
             raise ValueError('expected paired 30 Hz inputs')
@@ -77,6 +84,16 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
         advance = '__rf_edges=deli(__rf_pads,1)'
         clock = "if __rf_edges then extcmd('screen',1) end"
         start = finish = ''
+    elif audio and loop:
+        # Pop in input order and use the remaining length as the clock.
+        # Avoid a second counter and wrapper near the guest token limit.
+        stack = ','.join(reversed(packed.split(',')))
+        init = f'local __rf_pads,__rf_edges=split("{stack}")'
+        clock = "if not __rf_edges then extcmd('audio_rec') end"
+        advance = '__rf_edges=deli(__rf_pads)'
+        elapsed = "printh('retroflux:clock:r'..#__rf_pads)"
+        start = ''
+        finish = "extcmd('audio_end',1)"
     elif audio:
         step = '__rf_step' if stride == 1 else '__rf_step*2'
         elapsed = f"printh('retroflux:clock:'..{step})"
@@ -91,7 +108,8 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
     if checked:
         # The packed high bytes are valid only at the default repeat
         # settings. Reject any other delay or period before consuming input.
-        advance = 'if peek2(0x5f5c)!=0 then stop() end ' + advance
+        guard = 'assert(%0x5f5c==0) ' if audio and loop else 'if peek2(0x5f5c)!=0 then stop() end '
+        advance = guard + advance
     if host is not None:
         # Read the previous result before checking completion, including
         # after a skipped draw. Observe the next odd step before input.
@@ -102,6 +120,12 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
     buttons = 'local e=(p or 0)==0 and __rf_edges or 0 return not b and e or e&1<<b!=0'
     if not screens and not re.search(rb'\bbtnp\b(?!\s*\(\s*[0-5]\s*[,\)])', code):
         buttons = 'return (p or 0)==0 and __rf_edges&1<<b!=0'
+    unpack = '__rf_edges\\=256'
+    if audio and loop and not re.search(rb'\bbtnp\b(?!\s*\(\s*(?:[0-5]|[a-zA-Z_]\w*)\s*[,\)])', code):
+        # Indexed reads can test the high byte directly. Screen probes
+        # independently exercise the full mask implementation.
+        buttons = 'return (p or 0)==0 and (__rf_edges or 0)&256<<b!=0'
+        unpack = ''
     prelude = f'''srand(1)
 {init}
 function btnp(b,p)
@@ -118,7 +142,7 @@ end
  end
  {start}
  poke(0x5f4c,__rf_edges)
- __rf_edges\\=256
+ {unpack}
 '''
     if host is not None:
         draw = re.search(rb'\bfunction\s+_draw\s*\(\s*\)', code)
@@ -133,17 +157,20 @@ end
         for begin, stop, replacement in sorted(edits, reverse=True):
             lua = lua[:begin] + replacement + lua[stop:]
         return header + marker + prelude.encode() + lua + rest[end:]
-    flips = list(_FLIP.finditer(code))
     if audio:
+        yield_call = b'__rf_flip()'
         # Print before yielding, not on resume: otherwise the next update
         # can launch an effect before the host services the previous clock.
         if flips:
             prelude += ('function __rf_tick()' + tick + 'end\n'
-                        f'function __rf_clock() {elapsed} end\n'
-                        'function __rf_flip() __rf_clock() flip() __rf_tick() end\n')
+                        f'function __rf_clock() {elapsed} end\n')
+            if loop:
+                yield_call = b'__rf_clock() flip() __rf_tick()'
+            else:
+                prelude += 'function __rf_flip() __rf_clock() flip() __rf_tick() end\n'
             tick, elapsed = ' __rf_tick() ', '__rf_clock()'
         wrapper = f'{tick}__rf_update() {elapsed} end function __rf_update() '
-        edits = [(m.start(), m.end(), b'__rf_flip()') for m in flips]
+        edits = [(m.start(), m.end(), yield_call) for m in flips]
         edits.append((update.end(), update.end(), wrapper.encode()))
         for begin, stop, replacement in sorted(edits, reverse=True):
             lua = lua[:begin] + replacement + lua[stop:]

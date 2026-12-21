@@ -35,6 +35,18 @@ class AudioClockTests(unittest.TestCase):
                 self.assertEqual(packets[60 // stride - 1], 12 * 4096)
                 self.assertEqual(packets[-1], 54 * 4392 // 4096 * 4096 + 4096 - 4 * 4096)
 
+    def test_remaining_mask_clock_requires_every_60hz_step_in_order(self):
+        for values in (('r2', 'r1', 'r0'), ('r2', 'r0'), ('r1', 'r0'), ('r2', '2', 'r0')):
+            with self.subTest(values=values), tempfile.TemporaryFile() as fifo:
+                fifo.write(bytes(4096))
+                fifo.seek(0)
+                trace = [audio_clock.MARK + v.encode() for v in values] + [audio_clock.DONE + b'1']
+                if values == ('r2', 'r1', 'r0'):
+                    self.assertEqual(audio_clock.drive(trace, fifo.fileno(), 3), 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        audio_clock.drive(trace, fifo.fileno(), 3)
+
     def test_clock_drains_a_page_across_partial_reads(self):
         output = [audio_clock.MARK + str(i).encode() for i in (2, 4, 6)]
         output.append(audio_clock.DONE + b'2')

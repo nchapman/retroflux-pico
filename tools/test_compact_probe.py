@@ -172,6 +172,31 @@ function _draw() printh('draw') end
                               or line.startswith(b'retroflux:clock:')],
                              [b'update', b'retroflux:clock:2', b'resume', b'retroflux:clock:4', b'draw'])
 
+    def test_checked_loop_flip_observes_each_mask_once_and_finishes_inside_loop(self):
+        cart = HEADER + b'''function _update60()
+ local b=4
+ printh('press:'..tostr(btnp(b)))
+ for i=1,2 do flip() end
+end
+function _draw() cls(4) end
+'''
+        for audio in (False, True):
+            with self.subTest(audio=audio), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                data = instrument(cart, b'1000001010', 1, audio, screens=not audio, checked=True)
+                (work / 'probe.p8').write_bytes(data)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                self.assertIn(b'retroflux:complete:1', lines)
+                self.assertEqual([x for x in lines if x.startswith(b'press:')],
+                                 [b'press:true', b'press:true'])
+                if audio:
+                    self.assertEqual([x for x in lines if x.startswith(b'retroflux:clock:')],
+                                     [f'retroflux:clock:r{i}'.encode() for i in (4, 3, 2, 1, 0)])
+                else:
+                    self.assertEqual(len(list((work / 'out').glob('*.png'))), 5)
+
     def test_inputs_across_flip_and_update_boundaries(self):
         cart = HEADER + b'''function sample()
  printh('mask:'..btn()..':'..btnp()..':'..tostr(btnp(5))..':'..tostr(btnp(5,1)))

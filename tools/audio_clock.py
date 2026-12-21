@@ -55,7 +55,7 @@ def drain(fifo, size, *, prime=False):
 def drive(output, fifo, steps):
     drain(fifo, PAGE, prime=True)
     previous = 0
-    stride = None
+    stride = countdown = None
     for line in output:
         if line.startswith(DONE):
             if stride and line == DONE + str(stride).encode() and steps <= previous < steps + stride:
@@ -63,7 +63,16 @@ def drive(output, fifo, steps):
             raise ValueError('incomplete audio clock trace')
         if not line.startswith(MARK):
             continue
-        step = int(line[len(MARK):])
+        value = line[len(MARK):]
+        if countdown is None:
+            countdown = value.startswith(b'r')
+        if countdown:
+            # A compact 60 Hz loop pops one packed mask per boundary.
+            if value != f'r{steps - previous - 1}'.encode():
+                raise ValueError('invalid remaining audio clock step')
+            step = previous + 1
+        else:
+            step = int(value)
         if stride is None:
             stride = step
         if stride not in (1, 2) or step != previous + stride or previous >= steps:
