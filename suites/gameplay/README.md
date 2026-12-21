@@ -1,10 +1,14 @@
-# FAKE-08 gameplay verification
+# Historical gameplay recording provenance
+
+Use the recordings as input for [official comparisons](../../docs/official-capture.md).
+This page documents how the original Lab data was produced. Do not use its
+reference output as a correctness gate.
 
 ## Reference identity
 
 The [source pins](../../PLAN.md#source-map) are FAKE-08 `814991a` with its
 z8lua submodule `e692857`. The libretro adapter declares `fake-08` version
-`0.0.2.20a`. The acceptance target is **FAKE-08 + seed1**, an instrumented
+`0.0.2.20a`. The historical recording build was **FAKE-08 + seed1**, an instrumented
 macOS ARM64 build, not a stock release. The original binary (SHA-256
 `550277c8db1082bcb79d7720db22c7441630684b8b21cce82764c066155f05cb`)
 diverged from the selected power-on preview at step 17 in Pico Frogger.
@@ -82,14 +86,12 @@ to install approved plans and SHA-256 manifests under `acceptance/` and
 private locks, recordings and cartridge links in `.retroflux/gameplay/standard/`.
 The installed `standard` suite contains 25 distinct games and 23,728 steps.
 All 25 passed inspection, freeze and independent reference self-replay. Use
-the original files, including the exact lock and unmodified PNGs. Do not
-replace the reference with [official PICO-8 captures](../../docs/official-capture.md);
-those use a different runtime and are visual diagnostics only.
+the original files, including the exact lock and unmodified PNGs. Keep the
+Lab lock intact for input provenance. Official results are measured separately.
 
 ```sh
 mise run check
 mise run build:export
 mise run doctor:public
-mise run doctor
-mise run verify
+mise run lab -- suite list
 ```

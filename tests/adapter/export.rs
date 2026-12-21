@@ -94,6 +94,7 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
             "build",
             "--release",
             "--locked",
+            "--no-default-features",
             "-p",
             "retroflux-pico-libretro",
             "--target-dir",

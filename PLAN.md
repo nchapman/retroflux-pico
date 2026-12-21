@@ -1,10 +1,10 @@
-# PICO-8: port FAKE-08 to Rust
+# PICO-8: match the official 0.2.7 desktop app
 
-**Read the upstream implementation. This is not a clean-room reconstruction.**
-Start building a working cartridge path immediately. Use the pinned source for
-semantics, and the matching libretro build to check observable behavior. Target
-FAKE-08, not every revision of commercial PICO-8. See [acceptance](ROADMAP.md)
-and the [recording handoff](suites/gameplay/README.md).
+Use [observations of official PICO-8](docs/official-capture.md) to decide
+correctness. Never inspect the app's internals. This Rust port originated
+from open-source emulators; the source map records provenance, not normative
+behavior. When implementations disagree, reproduce the official result.
+See [acceptance](ROADMAP.md).
 
 ## Source map
 
@@ -48,19 +48,17 @@ process-global machine, ambient file access or wall-clock driven frame loop.
   screen palette and output mode at presentation. A late palette write can
   change visible colors without changing framebuffer bytes.
 - **Scheduling.** Separate host calls, guest updates, input sampling, drawing
-  and audio drain. Upstream advertises 60 Hz but gates 30 Hz VM updates on
-  even host frames. Test taps and held-button repeat across skipped updates.
+  and audio drain. Measure callback cadence at both 30 and 60 Hz. Test taps and held-button repeat across skipped updates.
   Keep the phase in state. Never turn a repeated image into a second update.
 - **Audio.** Follow `Audio.cpp`, `synth.cpp` and `filter.cpp`. Keep voice,
-  sequencer, oscillator, noise and filter history per machine. Upstream sends
-  735 stereo frames on even calls and none on odd calls at 22,050 Hz. Verify
-  exact counts and values per call, not just the long-run rate.
+  sequencer, oscillator, noise and filter history per machine. Check exact PCM at 22,050 Hz
+  with a declared callback clock. Distinguish host buffer delivery from
+  audible differences and measure command timing with original probes.
 
 ## Determinism is a design constraint
 
-Stock `vm.cpp` seeds from host time. Match the [seed1 reference](suites/gameplay/README.md#reconstruct-seed1)
-for acceptance: use raw 16.16 bits `0x00010000` at the three implicit seed
-sites, with the normal upstream RNG initialization and warm-up. Preserve
+Use the same declared initial seed on both sides of controlled replays.
+The existing wrapper calls `srand(1)` before the cart runs. Preserve
 explicit guest `srand()` semantics. Calendar reads and `synth.cpp` noise
 are separate dependencies; do not reset them with the guest RNG. Never hide
 randomness with a game-specific seed or silently patch a reference build.

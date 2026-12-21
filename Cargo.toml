@@ -25,6 +25,7 @@ publish.workspace = true
 name = "native_retroflux_pico"
 
 [features]
+default = ["pico8-027"]
 diagnostics = ["dep:retroflux-trace"]
 profile = []
 pico8-027 = []

@@ -29,13 +29,12 @@ description = "Check configured public suite plans and pins without private asse
 run = "sh tools/lab.sh doctor --public"
 
 [tasks.doctor]
-description = "Check acceptance inputs and trusted local paths after build:export"
-run = "sh tools/lab.sh --local retroflux.local.toml doctor --group acceptance"
+description = "Check the official app, font and frozen input lock without launching the player"
+run = ".retroflux/oracle-env/bin/python -B tools/official.py --doctor"
 
 [tasks.verify]
-description = "Build the release candidate and replay all acceptance suites with trusted local cores"
-depends = ["build:export"]
-run = "sh tools/lab.sh --local retroflux.local.toml verify"
+description = "Compare Signal Run, six PCM probes and the gameplay audio pilot against official PICO-8"
+run = ".retroflux/oracle-env/bin/python -B tools/official.py"
 
 [tasks.test]
 depends = ["lock"]

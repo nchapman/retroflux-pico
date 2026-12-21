@@ -1,6 +1,7 @@
 # retroflux-pico
 
-Work in progress: a Rust port of [FAKE-08](NOTICE-FAKE-08). The core loads
+A Rust emulator targeting the **official PICO-8 0.2.7 desktop app**.
+It began as a [FAKE-08 port](NOTICE-FAKE-08). The core loads
 `.p8.png` cartridges and compiles guest code for a resumable Rust VM with
 16.16 arithmetic, tables, closures and coroutines. It runs 30/60 Hz callbacks,
 reads digital P1 input, draws into memory-mapped video RAM and synthesizes
@@ -27,7 +28,7 @@ mise run check
 mise run build:export
 ```
 
-Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
+Run `mise run lab -- suite list` to locate frozen gameplay inputs. The first Lab run
 builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
@@ -50,13 +51,13 @@ See [quality checks](docs/quality.md) for the opt-in SDK/export comparison.
 `mise run doctor:public` checks public suite plans and pins without local
 files. Neither CI nor `check` proves parity.
 
-For acceptance, copy `retroflux.local.example.toml` to `retroflux.local.toml`
-and review every path before authorizing it. After `build:export`, run
-`mise run doctor` to check local readiness without loading cores.
-`mise run verify` rebuilds the candidate and runs all frozen acceptance suites.
+Follow [official capture](docs/official-capture.md) to install the private
+macOS prerequisites. Run `mise run doctor`, then `mise run verify` for the
+official baseline: Signal Run, six PCM probes and Pico Frogger audio.
+This is not full 25-game coverage. The SDK and export both default to
+`pico8-027`. Lab's historical compatibility suite supplies frozen inputs,
+not expected results. No FAKE-08 binary is required for correctness checks.
 Keep binaries, firmware, content, saves, recordings and credentials private.
-Loading a core runs native code; use only trusted libraries.
-See [gameplay verification](suites/gameplay/README.md) for project commands.
 
 `NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.
 Choose and document a license for your work separately. Review dependencies,

@@ -4,6 +4,7 @@ version = 1
 name = "retroflux-pico"
 system = "PICO-8"
 
+# Historical Lab recording provenance only. Official comparisons use tools/official.py.
 [reference]
 name = "fake-08"
 revision = "0.0.2.20a 814991a seed1"
@@ -16,7 +17,7 @@ player = "model"
 
 [suites.standard]
 mode = "standard"
-group = "acceptance"
+group = "compatibility"
 plan = "suites/gameplay/acceptance/standard.json"
 workspace = "gameplay/standard"
 pins = "suites/gameplay/acceptance/standard.sha256"

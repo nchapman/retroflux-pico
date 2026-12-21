@@ -1,10 +1,20 @@
 # Video and audio diagnostics with official PICO-8
 
-Use this to answer a narrow question: **what does the same cartridge draw
-under PICO-8 with these recorded controls?** It's an instrumented replay,
-not native input recording or an acceptance oracle. FAKE-08 seed1 remains
-our [parity target](../suites/gameplay/README.md). Don't regenerate inputs
-or change pins to explain a difference here.
+The licensed PICO-8 0.2.7 desktop app is the only correctness oracle.
+Observe its output, not its internals. Instrumented replay is not native
+input recording. Keep the existing input pins and report coverage limits.
+
+## Run the official baseline
+
+On macOS, follow [private setup](#replay-an-existing-recording), set
+[`PICO_FONT`](../README.md#build-and-test) and install the frozen
+[standard inputs](../suites/gameplay/README.md#offline-handoff).
+Run `mise run doctor` and `mise run verify` from the repository root.
+For a different install path append `-- --binary PATH` to each command.
+The runner checks the pinned executable digest, reports the font digest
+and verifies the plan and lock before starting fresh captures. It stops
+on the first error or mismatch. The baseline covers Signal Run, all six
+PCM probes and the paced gameplay audio pilot, not the full 25-game goal.
 
 ## Start with Signal Run
 
@@ -48,18 +58,16 @@ same Lua with no input. Comparison truncates official RGB to RGB565 but does
 not normalize black or skip mismatches. Counts are pixel occurrences over
 sampled draws only; absolute draw numbers start at 1 and coordinates at 0.
 Regions locate differences, not necessarily their cause. Exit codes: 0 exact, 1 differences, 2 capture or
-replay error. FAKE-08 compatibility differences are expected. Refresh the
+replay error. Refresh the
 baseline for a different player version or after editing the cart or hook.
 
-Add `--pico8-027` to either command to test the experimental 0.2.7 profile.
-It selects Cargo feature `pico8-027` (also available on the libretro export)
+The default SDK and export profile (`pico8-027`) targets the app
 for black, fractional drawing and map coordinates, clipping, line rounding,
 flipped and stretched sprite sampling, text placement, table lookups,
 `rnd(0)`, `rnd(table)` and the `-x` callback clock. Save states are
 profile-specific. The virtual workload estimate accounts for startup time
 and skipped draws separately from the VM safety limit. It approximates
 instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
-The default remains FAKE-08; build without the feature for frozen acceptance.
 The feature does not provide a font. With a matching private font, all 264
 Signal Run samples matched 0.2.7 at RGB565; with the FAKE-08 comparison font,
 264 pixels differed on the font page. This does not establish full game parity.
@@ -119,7 +127,6 @@ truncates toward zero. Two in-phase key-33 triangles on channels 1 and 3
 measured 24,861 on the same bus but 26,001 with one music and one SFX
 voice at sample 74.
 These probes do not establish startup latency, custom instruments or filters.
-Default FAKE-08 acceptance still compares unaligned output.
 
 #### Desktop startup and release
 
@@ -285,8 +292,7 @@ text copy, then adds [a small Lua wrapper](../tools/pico8_capture.lua).
 The original cartridge, recording and installed PICO-8 are unchanged.
 The wrapper seeds `srand(1)` before cartridge code, maps B/A to O/X, writes
 P1 button state and approximates `btnp()` repeats. It uses `rec_frames`
-and `video` instead of a screen grab. The sample phase follows FAKE-08's
-zero-based frame counter: 60 Hz consumes every input step, 30 Hz consumes
+and `video` instead of a screen grab. The wrapper uses the frozen input phase: 60 Hz consumes every input step, 30 Hz consumes
 steps 1, 3, 5, … . No attempt is made to synchronize startup costs, CPU
 budgets, RNG algorithms, saves, time or audio between implementations.
 
