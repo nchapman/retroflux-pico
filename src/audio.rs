@@ -161,7 +161,11 @@ fn compress(sample: i32) -> i32 {
 }
 
 fn bus([a, b, c, d]: [i32; 4]) -> i32 {
-    compress(compress(a + b) + compress(c + d))
+    mix_pairs([a + b, c + d])
+}
+
+fn mix_pairs([first, second]: [i32; 2]) -> i32 {
+    compress(compress(first) + compress(second))
 }
 
 impl Audio {
@@ -381,21 +385,19 @@ impl Audio {
         }
         let sfx = !idle.iter().all(|&silent| silent);
         if sfx {
-            for output in block.iter_mut() {
-                let samples = std::array::from_fn(|i| {
-                    if idle[i] {
-                        0
-                    } else {
-                        self.channels[i].sample(
-                            ram,
-                            &controls[i],
-                            &self.music,
-                            &mut self.noise,
-                            paused,
-                        )
+            // Noise draws are shared. Each effect consumes its entire
+            // callback before the next channel, not one tick at a time.
+            let mut pairs = vec![[0; 2]; block.len()];
+            for (i, ch) in self.channels.iter_mut().enumerate() {
+                if !idle[i] {
+                    for sums in &mut pairs {
+                        sums[i / 2] +=
+                            ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
                     }
-                });
-                *output = [bus(samples) as i16; 2];
+                }
+            }
+            for (output, sums) in block.iter_mut().zip(pairs) {
+                *output = [mix_pairs(sums) as i16; 2];
             }
         } else {
             block.fill([0; 2]);

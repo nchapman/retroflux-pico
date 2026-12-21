@@ -1167,6 +1167,32 @@ fn opening_slide_starts_at_full_note_volume_unlike_a_slide_after_a_rest() {
 }
 
 #[test]
+fn simultaneous_noise_effects_share_draws_in_callback_channel_order() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[138, 7]);
+    ram[SOUND + 65..SOUND + 70].copy_from_slice(&[24, 0, 0, 156, 9]);
+    ram[SOUND + 133] = 24;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, 0]);
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    let mut pcm = [[0; 2]; 4392];
+    for block in pcm.chunks_mut(2196) {
+        audio.render_into(&ram, block);
+    }
+    assert_eq!(
+        [
+            0, 1, 2, 10, 63, 64, 183, 366, 1200, 2195, 2196, 2197, 2260, 3660, 4391
+        ]
+        .map(|i| pcm[i][0]),
+        [
+            0, -15, -39, -370, 1137, 1440, 8370, 7275, -1830, -9105, -9330, -8190, -3180, 2055,
+            3765
+        ]
+    );
+}
+
+#[test]
 fn desktop_noise_replacement_crossfades_at_the_callback_boundary() {
     let mut ram = square();
     ram[SOUND..SOUND + 2].copy_from_slice(&[161, 7]);
