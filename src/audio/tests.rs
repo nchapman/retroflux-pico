@@ -1085,6 +1085,54 @@ fn legacy_shared_channels_restore_music_on_the_music_bus() {
 }
 
 #[test]
+fn desktop_noise_replacement_crossfades_at_the_callback_boundary() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[161, 7]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[12, 0, 0]);
+    ram[SOUND + 68..SOUND + 70].copy_from_slice(&[151, 11]);
+    ram[SOUND + 68 + 65] = 12;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    let mut pcm = [[0; 2]; 6588];
+    audio.call(&ram, "sfx", &[0, ONE]);
+    audio.render_into(&ram, &mut pcm[..2196]);
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    audio.render_into(&ram, &mut pcm[2196..4392]);
+    audio.render_into(&ram, &mut pcm[4392..]);
+    assert_eq!(
+        [
+            1, 2195, 2196, 2197, 2211, 2259, 2260, 2379, 4391, 4392, 4455
+        ]
+        .map(|i| pcm[i][0]),
+        [
+            17, -4320, -1530, -1618, -473, 6240, 5475, -2925, -5325, -3900, -29
+        ]
+    );
+}
+
+#[test]
+fn immediate_music_stop_frees_reserved_channels_before_the_next_sample() {
+    for (ms, pattern, track, channel) in [(0, -1, -1, 0), (100, 0, 0, 2)] {
+        let mut ram = square();
+        ram[SONG..SONG + 4].copy_from_slice(&[0, 1, 66, 67]);
+        for i in 0..3 {
+            let start = SOUND + i * 68;
+            ram[start..start + 2].copy_from_slice(&[225, 14]);
+            ram[start + 65] = 8;
+        }
+        let mut audio = Audio::default();
+        audio.call(&ram, "music", &[0, 0, 3 * ONE]);
+        audio.call(&ram, "music", &[-ONE, ms * ONE]);
+        assert_eq!(stat(&mut audio, &ram, 24), pattern);
+        assert_eq!(stat(&mut audio, &ram, 16), track);
+        assert_eq!(
+            audio.call(&ram, "sfx", &[2 * ONE]),
+            Some(vec![channel * ONE])
+        );
+    }
+}
+
+#[test]
 fn stopped_music_cannot_resume_after_an_interrupting_effect() {
     let mut ram = square();
     ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);

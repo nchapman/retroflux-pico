@@ -181,11 +181,13 @@ impl Audio {
             "music" => {
                 let ms = arg(1, 0) as f32;
                 if id == -1 {
-                    self.music.slope = if ms > 0.0 {
-                        -self.music.gain * (1000.0 / ms)
+                    if ms > 0.0 {
+                        self.music.slope = -self.music.gain * (1000.0 / ms);
                     } else {
-                        f32::MIN
-                    };
+                        // Release reservations and stat() IDs synchronously.
+                        // The voices still decay at their current gain.
+                        self.start_pattern(ram, -1);
+                    }
                 } else if (0..64).contains(&id) {
                     self.music.count = 0;
                     self.music.reserved = arg(2, 0) as u8 & 15;
@@ -316,11 +318,8 @@ impl Audio {
     fn advance_music(&mut self, ram: &[u8], dt: f64) {
         let m = &mut self.music;
         if m.slope == f32::MIN {
-            // music(-1) stops sequencing but the outgoing voices still
-            // release at their last gain, unlike a timed fade to silence.
-            let gain = m.gain;
+            // Older checkpoints deferred immediate stops until rendering.
             self.start_pattern(ram, -1);
-            self.music.gain = gain;
             return;
         }
         let step = TICKS_PER_SECOND * dt;

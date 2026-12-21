@@ -317,13 +317,10 @@ impl Cursor {
 }
 
 // A desktop tick's first sample belongs to the next output interval.
-// Save the preview and controls, but draw from the shared stream only
-// when that interval is actually mixed.
+// Defer the preview and random draws until then: a new SFX can replace
+// the next tick between callbacks, before the old voice releases.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct PendingNoise {
-    following: Voice,
-    #[serde(default)]
-    finished: bool,
     gain: f32,
     forced: [bool; 4],
     distort: u8,
@@ -482,6 +479,22 @@ impl Channel {
         self.effects.skip(samples);
     }
 
+    fn preview_tick(&self, ram: &[u8], control: &Controls, voice: &Voice) -> Voice {
+        let mut following = voice.silent();
+        self.main.clone().advance(
+            ram,
+            &mut following,
+            control,
+            Playback {
+                parent: None,
+                length: self.length,
+                music: self.music,
+                release: self.release,
+            },
+        );
+        following
+    }
+
     fn noise_sample(
         &mut self,
         ram: &[u8],
@@ -496,28 +509,15 @@ impl Channel {
         } else if self.noise_buffer.empty() {
             // A tick starts one sample before its first nonzero attack gain.
             // Preview the next note without advancing the visible cursor.
-            let mut following = voice.silent();
-            self.main.clone().advance(
-                ram,
-                &mut following,
-                control,
-                Playback {
-                    parent: None,
-                    length: self.length,
-                    music: self.music,
-                    release: self.release,
-                },
-            );
             if self.delay.is_some() && self.fade <= 0.0 {
                 self.pending_noise = Some(PendingNoise {
-                    following,
-                    finished: self.main.id.is_none(),
                     gain,
                     forced: control.forced,
                     distort: control.distort,
                 });
                 return 0.0;
             }
+            let following = self.preview_tick(ram, control, voice);
             self.noise_buffer
                 .boundary(&mut noise.1, voice, &following, self.main.id.is_none());
         }
@@ -533,11 +533,12 @@ impl Channel {
         paused: bool,
     ) -> i32 {
         if let Some(pending) = self.pending_noise.take() {
+            let following = self.preview_tick(ram, control, &self.voice);
             self.noise_buffer.boundary(
                 &mut noise.1,
                 &self.voice,
-                &pending.following,
-                pending.finished,
+                &following,
+                self.main.id.is_none(),
             );
             let signal = self.noise_buffer.output(self.voice.music, pending.gain);
             let sends = pending.forced.map(f32::from);
