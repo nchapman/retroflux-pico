@@ -370,9 +370,9 @@ impl Vm {
                 Value::Bytes(ref s) => {
                     let i = k.number() >> 16;
                     let at = if i < 0 { s.len() as i32 + i } else { i - 1 };
-                    return Ok(Value::string(
-                        s.get(at as usize).copied().into_iter().collect(),
-                    ));
+                    return Ok(s
+                        .get(at as usize)
+                        .map_or(Value::Nil, |&b| Value::string(vec![b])));
                 }
                 _ => return Err("attempt to index non-table".into()),
             }

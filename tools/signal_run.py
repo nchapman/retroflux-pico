@@ -4,6 +4,7 @@ from array import array
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from PIL import Image
 from pico8_capture import DEFAULT, PRIVATE, ROOT, run
 
 PAGES = ('display base hidden palette shapes lines patterns sprites map font '
-         'math rng memory lua input sfx music timing sweeps arcade').split()
+         'math rng memory lua input sfx music timing curves lettering bits tables system sweeps arcade').split()
 PAGE_LENGTH = 120
 BOOT = len(PAGES) * PAGE_LENGTH
 # One sample per instrument, plus the original 120 consecutive gameplay draws.
@@ -24,6 +25,9 @@ READOUTS = {
     'rng': 'first second zero after-zero seed42 negative fraction pick',
     'memory': 'clip pen sprite-page screen-page byte word overlap alias',
     'lua': 'iteration capture substring split yield return',
+    'bits': 'not or xor shl shr lshr rotr clamp',
+    'tables': 'meta raw select inext next deli iterate pairs',
+    'system': 'poke4 reload save string clock pixel channel reset',
     'timing': 'time updates phase60 phase30',
 }
 SIZE = 128
@@ -39,6 +43,65 @@ function _update60()
  draws+=1
 end
 ''' % (BOOT, SAMPLES[-1])
+
+
+# Public functions observed in the 0.2.7 cart environment, not the SDK's
+# registration table. A new public name must be exercised or classified.
+CART_API = set("""
+abs add all assert atan2 band bnot bor btn btnp bxor camera cartdata ceil chr
+circ circfill clip cls cocreate color coresume cos costatus count cursor del
+deli dget dset fget fillp flr foreach fset getmetatable inext ipairs line lshr
+map mapdraw max memcpy memset menuitem mget mid min mset music next ord oval
+ovalfill pack pairs pal palt peek peek2 peek4 pget poke poke2 poke4 print
+printh pset rawequal rawget rawlen rawset rect rectfill reload reset rnd rotl
+rotr rrect rrectfill select setmetatable sfx sget sgn shl shr sin split spr
+sqrt srand sset sspr stat sub t time tline tonum tostr tostring type unpack yield
+""".split())
+# Not safe or meaningful inside an automatically advancing _update60 cart.
+HOST_API = set("""
+backup cd cstore dir exit export extcmd flip folder help holdframe import info
+install_demos install_games keyconfig load login ls mkdir reboot run save
+scoresub serial set_draw_slice shutdown splore stop trace
+""".split())
+
+
+def coverage_probe():
+    # The player can inline builtins, so replacing globals misses calls.
+    # Trace direct calls in this original fixture only, never in comparisons.
+    header, body = CART.read_bytes().split(b'__lua__\n')
+    names = b'|'.join(name.encode() for name in sorted(CART_API))
+    body = re.sub(rb'\b(' + names + rb')\(', rb'__watch("\1",\1)(', body)
+    return header + b"""__lua__
+local seen={}
+local function __watch(k,f) seen[k]=true return f end
+for k,v in pairs(_ENV) do
+ if type(v)=='function' and sub(k,1,1)!='_' then printh('public:'..k) end
+end
+""" + body + b"""
+_init()
+for i=1,#names do
+ enter(i)
+ age=-1
+ _update60()
+ _draw()
+end
+for k in pairs(seen) do printh('called:'..k) end
+stop()
+"""
+
+
+def check_coverage(binary, work):
+    (work / 'api.p8').write_bytes(coverage_probe())
+    lines = run(binary, work, 'api.p8', 15)
+    public = {s[7:].decode() for s in lines if s.startswith(b'public:')}
+    called = {s[7:].decode() for s in lines if s.startswith(b'called:')}
+    expected = CART_API | HOST_API
+    if public != expected:
+        raise ValueError(f'public API inventory changed: {sorted(public ^ expected)}')
+    if called != CART_API:
+        raise ValueError(f'Signal Run call coverage changed: {sorted(called ^ CART_API)}')
+    print(f'Signal Run: {len(called)} gameplay functions called; '
+          f'{len(HOST_API)} host and control functions excluded')
 
 
 def region(x, y):
@@ -59,6 +122,12 @@ def capture(binary, source):
         raise ValueError('expected a trusted PICO-8 executable')
     root = PRIVATE / 'captures'
     root.mkdir(exist_ok=True, parents=True)
+    # Isolate the instrumented API audit from the unmodified pixel comparison.
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        work = Path(tmp)
+        (work / 'home').mkdir()
+        (work / 'out').mkdir()
+        check_coverage(binary, work)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp)
         (work / 'home').mkdir()

@@ -7,9 +7,12 @@ __lua__
 -- left from flight returns to the tests
 
 function _init()
- names=split('display,base,hidden,palette,shapes,lines,patterns,sprites,map,font,math,rng,memory,lua,input,sfx,music,timing,sweeps,arcade')
+ names=split('display,base,hidden,palette,shapes,lines,patterns,sprites,map,font,math,rng,memory,lua,input,sfx,music,timing,curves,lettering,bits,tables,system,sweeps,arcade')
  page=1
  age=-1
+ cartdata('retroflux_signal_run_v1')
+ printh('signal run / diagnostics')
+ menuitem(1,'restart tests',function() enter(1) hold=false end)
  hold=false
  boot={peek(0x5f22),peek(0x5f25),peek(0x5f54),peek(0x5f55)}
  tick=0
@@ -317,6 +320,7 @@ function language()
  readout('yield',v)
  ok,v=coresume(co)
  readout('return',v)
+ assert(type(co)=='thread' and costatus(co)=='dead')
 end
 
 function controls()
@@ -447,6 +451,78 @@ function arcade()
  line(x,35,x,105,7)
 end
 
+function curves()
+ for i=0,3 do
+  local x=5+i*30
+  local r=min(10,max(2,i*4))
+  rrect(x,16,26,20,r,8+i)
+  rrectfill(x,40,26,20,r,8+i)
+  oval(x,66,x+24,83,12+i)
+  ovalfill(x,89,x+24,109,12+i)
+ end
+end
+
+function lettering()
+ cursor(6,17)
+ color(10)
+ print('cursor / color')
+ print('\^o8ffoutline',7,31,7)
+ print('\^uunderline',7,43,12)
+ print('\^;183c7eff7e3c1800 custom',7,56,11)
+ print('\^,12345678 bytes',7,68,9)
+ mapdraw(0,0,0,83,16,1)
+ for i=0,7 do tline(0,99+i,127,99+i,0,i/8) end
+end
+
+function bits()
+ readout('not',bnot(5))
+ readout('or',bor(5,2))
+ readout('xor',bxor(5,3))
+ readout('left shift',shl(9,4))
+ readout('right shift',shr(-8,2))
+ readout('logical',lshr(-8,2))
+ readout('rotate right',rotr(3,4))
+ readout('sign / clamp',sgn(0)*mid(-1,ceil(abs(-2.5)),8))
+end
+
+function tables()
+ local a=pack(4,6,8)
+ local m={__index={x=9}}
+ setmetatable(a,m)
+ rawset(a,1,5)
+ readout('meta',rawequal(m,getmetatable(a)) and a.x or 0)
+ readout('raw',rawlen(a)*10+rawget(a,1))
+ readout('args',select(2,unpack(a)))
+ local k,v=inext(a,1)
+ readout('inext',k*10+v)
+ readout('next',next({[7]=2}))
+ readout('remove',deli(a,2))
+ local n=0
+ foreach(a,function(x) n+=x end)
+ for i,x in ipairs(a) do n+=i*x end
+ readout('iterate',n)
+ for i,x in pairs({3,4}) do n+=x end
+ readout('pairs',n+count(a))
+end
+
+function system()
+ poke4(0x4300,0x1234.abcd)
+ readout('poke4',peek4(0x4300))
+ reload(0x4300,0,4)
+ readout('reload',peek4(0x4300))
+ local old=dget(63)
+ dset(63,5.25)
+ local saved=dget(63)
+ dset(63,old)
+ readout('save slot',saved)
+ readout('string',tonum(tostring(42)))
+ readout('time alias',time()-t())
+ pset(120,112,9)
+ readout('pixel',pget(120,112))
+ readout('sfx channel',channel)
+ readout('camera reset',peek4(0x5f28))
+end
+
 function timing()
  readout('clock',t())
  readout('updates',age+1)
@@ -456,11 +532,11 @@ function timing()
  circfill(9+2*flr(age%110/2),99,4,10)
 end
 
-panels={display,swatches,swatches,mapping,shapes,spokes,patterns,sprites,tiles,glyphs,numbers,randoms,memory,language,controls,sound,song,timing,sweeps,arcade}
+panels={display,swatches,swatches,mapping,shapes,spokes,patterns,sprites,tiles,glyphs,numbers,randoms,memory,language,controls,sound,song,timing,curves,lettering,bits,tables,system,sweeps,arcade}
 
 function enter(n)
- if page==17 or page==20 then music(-1) end
- if page==20 then sfx(-1,1) end
+ if page==17 or page==#names then music(-1) end
+ if page==#names then sfx(-1,1) end
  sfx(-1,0)
  page=n
  age=0
@@ -504,8 +580,13 @@ function _update60()
    poke(0x3100,129,130,64,64)
    music(0)
   elseif age==99 then music(-1,300) end
- elseif page==19 then play_sweeps()
- elseif page==20 then play_arcade()
+ elseif page==23 and age==0 then
+  camera(7,8)
+  reset()
+  channel=sfx(12,2)
+  sfx(-1,2)
+ elseif page==#names-1 then play_sweeps()
+ elseif page==#names then play_arcade()
  end
 end
 

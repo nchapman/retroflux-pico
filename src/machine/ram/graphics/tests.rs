@@ -10,6 +10,48 @@ fn call(ram: &mut Ram, name: &str, args: &[i32]) -> Vec<i32> {
         .collect()
 }
 
+#[test]
+fn reset_restores_draw_registers_but_keeps_cursor_and_pixels() {
+    let mut r = Ram::new(&[]);
+    call(&mut r, "pset", &[2, 3, 9]);
+    call(&mut r, "cursor", &[12, 45, 9]);
+    call(&mut r, "camera", &[7, 8]);
+    call(&mut r, "clip", &[2, 3, 4, 5]);
+    call(&mut r, "pal", &[3, 7]);
+    r.0[0x5f24] = 3;
+    r.0[0x5f60] = 44;
+    call(&mut r, "reset", &[]);
+    assert_eq!(&r.0[0x5f20..0x5f28], &[0, 0, 128, 128, 3, 6, 12, 45]);
+    assert_eq!(r.0[0x5f03], 3);
+    assert_eq!(r.0[0x5f60], 0);
+    assert_eq!(call(&mut r, "pget", &[2, 3]), [9]);
+}
+
+#[test]
+fn oval_uses_inclusive_reversed_corners_and_bridges_the_outline() {
+    let mut ram = Ram::new(&[]);
+    call(&mut ram, "oval", &[10, 6, 0, 0, 7]);
+    let row = |r: &Ram, y| {
+        (0..11)
+            .map(|x| {
+                if r.nibble(r.screen(), x, y) == Some(7) {
+                    '#'
+                } else {
+                    '.'
+                }
+            })
+            .collect::<String>()
+    };
+    assert_eq!(row(&ram, 0), "...#####...");
+    assert_eq!(row(&ram, 1), ".##.....##.");
+    assert_eq!(row(&ram, 2), "#.........#");
+    call(&mut ram, "ovalfill", &[0, 0, 10, 7]);
+    assert_eq!(row(&ram, 1), ".#########.");
+    assert_eq!(row(&ram, 7), "...#####...");
+    call(&mut ram, "ovalfill", &[0, 0, 10, 0]);
+    assert_eq!(row(&ram, 0), "###########");
+}
+
 mod official {
     use super::*;
 

@@ -17,15 +17,21 @@ impl Ram {
     pub fn new(rom: &[u8]) -> Self {
         let mut data = vec![0; 65536].into_boxed_slice();
         data[..rom.len()].copy_from_slice(rom);
+        data[0x5f00..0x5f80].copy_from_slice(&Self::registers());
+        Self(data)
+    }
+
+    fn registers() -> [u8; 128] {
+        let mut data = [0; 128];
         for i in 0..16 {
-            data[0x5f00 + i] = i as u8;
-            data[0x5f10 + i] = i as u8;
+            data[i] = i as u8;
+            data[0x10 + i] = i as u8;
         }
-        data[0x5f00] = 0x10;
-        data[0x5f22..=0x5f23].fill(128);
-        data[0x5f25] = 6;
-        data[0x5f54..=0x5f57].copy_from_slice(&[0, 0x60, 0x20, 128]);
-        data[0x5f5e] = 255;
+        data[0x00] = 0x10;
+        data[0x22..=0x23].fill(128);
+        data[0x25] = 6;
+        data[0x54..=0x57].copy_from_slice(&[0, 0x60, 0x20, 128]);
+        data[0x5e] = 255;
         // Match the capture wrapper’s initial srand(1) in 16.16 format.
         let mut a = 0x10000_u32;
         let mut b = a ^ 0xbead29ba;
@@ -33,9 +39,12 @@ impl Ram {
             b = b.rotate_left(16).wrapping_add(a);
             a = a.wrapping_add(b);
         }
-        data[0x5f44..0x5f48].copy_from_slice(&a.to_le_bytes());
-        data[0x5f48..0x5f4c].copy_from_slice(&b.to_le_bytes());
-        Self(data)
+        data[0x44..0x48].copy_from_slice(&a.to_le_bytes());
+        data[0x48..0x4c].copy_from_slice(&b.to_le_bytes());
+        data[0x60..0x70].copy_from_slice(&[
+            0, 1, 18, 19, 36, 21, 214, 103, 72, 73, 154, 59, 220, 93, 142, 239,
+        ]);
+        data
     }
 
     fn screen(&self) -> usize {

@@ -1,4 +1,4 @@
-pub const BOOT_DRAWS: usize = 20 * 120;
+pub const BOOT_DRAWS: usize = 25 * 120;
 
 // The standalone cart generates all graphics and audio in Lua, so the
 // SDK fixture needs only the Lua section, not a text cartridge decoder.

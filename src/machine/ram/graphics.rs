@@ -64,6 +64,14 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         let (x, y) = (a.int(0), a.int(1));
         let pen = self.ram.0[PEN];
         match name {
+            "reset" => {
+                // The guest reset command preserves the cursor and left margin.
+                for (i, byte) in Ram::registers().into_iter().enumerate() {
+                    if !matches!(i, 0x24 | 0x26 | 0x27) {
+                        self.write(0x5f00 + i, byte);
+                    }
+                }
+            }
             "cls" => self.clear(a.byte(0)),
             "color" => {
                 self.write(PEN, a.or(0, 6) as u8);
@@ -134,6 +142,8 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
             "line" => self.line(&a),
             "tline" => self.texture_line(&a),
             "rect" | "rectfill" => self.rectangle(&a, name == "rectfill"),
+            "rrect" | "rrectfill" => self.curved(&a, name == "rrectfill", Some(a.int(4))),
+            "oval" | "ovalfill" => self.curved(&a, name == "ovalfill", None),
             "circ" | "circfill" => self.circle(&a, name == "circfill"),
             "spr" | "sspr" | "map" | "mapdraw" | "sget" | "sset" | "mget" | "mset" | "fget"
             | "fset" => return Some(self.sprites(name, &a)),

@@ -2,7 +2,7 @@
 use super::{Answer, Devices, Object, Thread, Value, Vm};
 use crate::fixed;
 
-const BUILTINS: &str = "add del deli count next setmetatable getmetatable rawget rawset rawequal unpack pack select assert error type tostring tostr tonum sub chr ord split cocreate coresume costatus yield flip stop rnd srand min max mid ceil flr cos sin atan2 sqrt abs sgn band bor bxor bnot shl shr lshr rotl rotr cls pset pget color line tline circ circfill oval ovalfill rect rectfill rrect rrectfill print cursor spr sspr fget fset sget sset camera clip pal palt mget mset map mapdraw fillp btn btnp time t music sfx cstore memcpy memset peek poke peek2 poke2 peek4 poke4 reload reset cartdata dget dset printh stat run extcmd menuitem serial";
+const BUILTINS: &str = "add del deli count next inext rawlen setmetatable getmetatable rawget rawset rawequal unpack pack select assert error type tostring tostr tonum sub chr ord split cocreate coresume costatus yield flip stop rnd srand min max mid ceil flr cos sin atan2 sqrt abs sgn band bor bxor bnot shl shr lshr rotl rotr cls pset pget color line tline circ circfill oval ovalfill rect rectfill rrect rrectfill print cursor spr sspr fget fset sget sset camera clip pal palt mget mset map mapdraw fillp btn btnp time t music sfx cstore memcpy memset peek poke peek2 poke2 peek4 poke4 reload reset cartdata dget dset printh stat run extcmd menuitem serial";
 
 impl Vm {
     pub(crate) fn install(&mut self) -> Answer<()> {
@@ -126,7 +126,8 @@ impl Vm {
         self.spend(match name {
             "cls" => 8198,
             "map" | "mapdraw" | "sspr" | "memcpy" | "memset" | "reload" => 8192,
-            "rectfill" | "circfill" | "spr" | "line" | "rect" | "circ" | "tline" => 128,
+            "rectfill" | "circfill" | "spr" | "line" | "rect" | "circ" | "tline" | "rrect"
+            | "rrectfill" | "oval" | "ovalfill" | "reset" => 128,
             "print" => match args.first() {
                 Some(Value::Bytes(bytes)) => bytes.len() * 8,
                 Some(v) => v.bytes().len() * 8,
@@ -148,6 +149,22 @@ impl Vm {
             }
             "add" | "del" | "deli" | "count" | "pack" | "unpack" => {
                 return self.sequence(name, args);
+            }
+            "rawlen" => Value::int(self.length(a)? as i32),
+            "inext" => {
+                let Value::Table(id) = a else {
+                    return Err("expected table for inext".into());
+                };
+                // Only numeric keys advance the cursor; strings are not coerced.
+                let index = match b {
+                    Value::Num(n) => n >> 16,
+                    _ => 0,
+                };
+                let key = Value::int(index + 1);
+                return Ok(match self.raw(*id, &key)? {
+                    Value::Nil => vec![Value::Nil],
+                    value => vec![key, value],
+                });
             }
             "next" => {
                 let Value::Table(id) = a else {

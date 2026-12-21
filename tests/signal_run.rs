@@ -30,7 +30,10 @@ fn attract_mode_repeats_video_and_plays_the_pickup_sound() {
     assert!(!active(0));
     assert!(active(15), "instrument demonstration");
     assert!(active(16), "two-channel sequence");
-    assert!(active(20), "autopilot picked up a pulse");
+    assert!(
+        active(fixture::BOOT_DRAWS / 120),
+        "autopilot picked up a pulse"
+    );
     host.reset().unwrap();
     host.run_frames(fixture::BOOT_DRAWS + 121).unwrap();
     assert_eq!(host.video.last_frame().unwrap().data, last);
@@ -45,7 +48,7 @@ fn sweeps_change_pitch_and_arcade_mix_stops_before_flight() {
     // Skip the attack and tail; count positive crossings within each half-second cue.
     const RATE: usize = 22_050;
     const PANEL: usize = 2 * RATE;
-    let sweep = 18 * PANEL;
+    let sweep = (fixture::BOOT_DRAWS / 120 - 2) * PANEL;
     let crossings = |cue: usize, offset: usize| {
         let start = sweep + cue * (RATE / 2) + offset;
         audio[start..start + 600]
@@ -59,7 +62,7 @@ fn sweeps_change_pitch_and_arcade_mix_stops_before_flight() {
     assert!(crossings(2, 3000) > crossings(2, 4200), "siren down");
     assert!(crossings(3, 1200) > crossings(3, 9000) * 2, "zap decay");
 
-    let arcade = &audio[19 * PANEL..];
+    let arcade = &audio[sweep + PANEL..];
     let peak = |age: usize| {
         let start = age * RATE / 60;
         arcade[start..start + 1470]

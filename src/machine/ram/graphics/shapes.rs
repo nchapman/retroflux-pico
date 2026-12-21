@@ -166,6 +166,71 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
         }
     }
 
+    // Rounded rectangles supply a corner radius and dimensions. Ovals
+    // instead use two inclusive endpoints, which may arrive in either order.
+    pub(super) fn curved(&mut self, a: &Args<'_>, filled: bool, corner: Option<i32>) {
+        let color_index = if corner.is_some() { 5 } else { 4 };
+        let pen = self.choose_pen(a, color_index);
+        let color = a.int(color_index);
+        let flags = self.ram.0[0x5f34];
+        if flags & 1 != 0 && color & 0x1000 != 0 {
+            let [lo, hi, _, mode] = a.0[color_index].to_le_bytes();
+            self.write(0x5f31, lo);
+            self.write(0x5f32, hi);
+            self.write(0x5f33, mode & 7);
+        }
+        let inverted = filled && flags & 2 != 0 && color & 0x1800 == 0x1800;
+        let (x, y, u, v) = (a.int(0), a.int(1), a.int(2), a.int(3));
+        let (x, y, w, h) = if corner.is_some() {
+            (x, y, u, v)
+        } else {
+            (x.min(u), y.min(v), (u - x).abs() + 1, (v - y).abs() + 1)
+        };
+        // Unlike signed point endpoints, a size can extend past world 32767.
+        let [cx, cy] = self.ram.camera_xy();
+        let [l, t, r, b] = self.ram.bounds();
+        let (l, t, r, b) = (l + cx, t + cy, r + cx, b + cy);
+        if l >= r || t >= b {
+            return;
+        }
+        let bottom = y + h - 1;
+        let depth = |row: i32| (row - y).min(bottom - row);
+        // 0.2.7 uses a filled-circle quarter one pixel larger than the
+        // requested radius, clamping that enlarged radius to the half-size.
+        let radius = (corner.unwrap_or(-1) + 1).min(w.min(h) / 2);
+        let first = depth(t).min(depth(b - 1)).max(0);
+        let widths =
+            (radius > 1 && first <= radius).then(|| scan_widths(radius, radius - first + 1));
+        let inset = |d: i32| match &widths {
+            None if corner.is_none() => oval_inset((w - 1) / 2, (h - 1) / 2, d),
+            Some(rows) if d < radius => radius - rows[(d - first + 1) as usize],
+            _ => 0,
+        };
+        for row in t..b {
+            let d = depth(row);
+            if w <= 0 || d < 0 {
+                if inverted {
+                    self.horizontal_span(l..r, row, pen);
+                }
+                continue;
+            }
+            let offset = inset(d);
+            let (left, right) = (x + offset, x + w - offset);
+            if inverted {
+                self.horizontal_span(l..r.min(left), row, pen);
+                self.horizontal_span(l.max(right)..r, row, pen);
+            } else if filled || d == 0 {
+                self.horizontal_span(left.max(l)..right.min(r), row, pen);
+            } else {
+                // Bridge horizontal jumps in the arc, even if the previous
+                // row lies outside the clip.
+                let edge = inset(d - 1).max(offset + 1);
+                self.horizontal_span(left.max(l)..r.min(x + edge), row, pen);
+                self.horizontal_span(l.max(x + w - edge)..right.min(r), row, pen);
+            }
+        }
+    }
+
     pub(super) fn circle(&mut self, a: &Args<'_>, filled: bool) {
         if a.0.len() < 2 {
             return;
@@ -239,10 +304,25 @@ impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
     }
 }
 
+// The ellipse reaches a pixel if it crosses either of the two inner
+// half-pixel edges. Work in doubled coordinates and round only at the end.
+// An even pixel count duplicates the central column or row.
+fn oval_inset(rx: i32, ry: i32, depth: i32) -> i32 {
+    if depth == ry {
+        return 0;
+    }
+    let (a, b) = (rx as u64, ry as u64);
+    let y = 2 * (ry - depth) as u64;
+    let width = |v: u64| ((4 * b * b - v * v) * a * a / (b * b)).isqrt();
+    let reach = width(y - 1).max(width(y) + 1) / 2;
+    rx - reach as i32
+}
+
 // Filled circles use a different edge rule from the outline. Track the
 // outermost intersection per visible row so repeated visits cost no pixels.
-fn scan_widths(radius: i32, center: i32) -> [i32; 128] {
-    let mut widths = [-1; 128];
+// Rounded outlines also need the row just outside the visible span.
+fn scan_widths(radius: i32, center: i32) -> [i32; 129] {
+    let mut widths = [-1; 129];
     let mut half = radius;
     let mut row = 0;
     while half > 0 {

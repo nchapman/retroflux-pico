@@ -161,3 +161,102 @@ fn inverted_circle_excludes_only_pixels_inside_each_scan_width() {
         }
     }
 }
+
+#[test]
+fn rounded_rectangles_join_corner_steps_and_fill_between_them() {
+    for (name, rows) in [
+        (
+            "rrect",
+            ["...####...", ".##....##.", ".#......#.", "#........#"],
+        ),
+        (
+            "rrectfill",
+            ["...####...", ".########.", ".########.", "##########"],
+        ),
+    ] {
+        let mut ram = Ram::new(&[]);
+        ram.bus(|_, _, _| {})
+            .graphics(name, &[1, 2, 10, 8, 3, 7].map(fixed))
+            .unwrap();
+        for (row, pattern) in rows.iter().enumerate() {
+            for (x, pixel) in pattern.bytes().enumerate() {
+                for y in [2 + row as i32, 9 - row as i32] {
+                    let ink = if pixel == b'#' { 7 } else { 0 };
+                    assert_eq!(
+                        ram.nibble(ram.screen(), 1 + x as i32, y),
+                        Some(ink),
+                        "{name} {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rounded_sizes_clamp_the_corner_and_keep_the_pen_for_omitted_color() {
+    let mut ram = Ram::new(&[]);
+    let mut bus = ram.bus(|_, _, _| {});
+    bus.graphics("rrect", &[0, 0, 0, 9, 3, 9].map(fixed))
+        .unwrap();
+    bus.graphics("rrectfill", &[0, 0, 9, -1, 3, 8].map(fixed))
+        .unwrap();
+    bus.graphics("rrect", &[2, 1, 7, 7, 99].map(fixed)).unwrap();
+    bus.graphics("rrectfill", &[11, 1, 1, 3].map(fixed))
+        .unwrap();
+    for (x, y, ink) in [
+        (0, 0, 0),
+        (2, 1, 0),
+        (3, 1, 0),
+        (4, 1, 8),
+        (6, 1, 8),
+        (7, 1, 0),
+        (3, 2, 8),
+        (2, 3, 8),
+        (11, 3, 8),
+        (11, 4, 0),
+        (12, 1, 0),
+    ] {
+        assert_eq!(ram.nibble(ram.screen(), x, y), Some(ink), "{x},{y}");
+    }
+}
+
+#[test]
+fn rounded_fill_inverts_only_with_both_color_bits_and_respects_clip_and_pattern() {
+    for (flags, color, inverted) in [
+        (2, 0x0807, false),
+        (2, 0x1007, false),
+        (1, 0x1807, false),
+        (3, 0x1827, true),
+    ] {
+        let mut ram = Ram::new(&[]);
+        ram.0[0x5f34] = flags;
+        let mut bus = ram.bus(|_, _, _| {});
+        bus.graphics("clip", &[1, 1, 7, 6].map(fixed)).unwrap();
+        bus.graphics("camera", &[fixed(-4), fixed(5)]).unwrap();
+        let mut args = [-2, 7, 5, 4, 2, color].map(fixed);
+        if inverted {
+            args[5] |= 0xaaaa;
+        }
+        bus.graphics("rrectfill", &args).unwrap();
+        for y in 0..8 {
+            for x in 0..9 {
+                let inside = match y {
+                    2 | 5 => (3..6).contains(&x),
+                    3 | 4 => (2..7).contains(&x),
+                    _ => false,
+                };
+                let ink = if (1..8).contains(&x) && (1..7).contains(&y) && inside != inverted {
+                    if inverted && x % 2 == 0 { 2 } else { 7 }
+                } else {
+                    0
+                };
+                assert_eq!(
+                    ram.nibble(ram.screen(), x, y),
+                    Some(ink),
+                    "{flags} {color} {x},{y}"
+                );
+            }
+        }
+    }
+}

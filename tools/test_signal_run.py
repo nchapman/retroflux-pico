@@ -1,11 +1,30 @@
-"""Synthetic checks for Signal Run's RGB565 comparison."""
+"""Signal Run API coverage and RGB565 comparison checks."""
+import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from signal_run import BOOT, DRAWS, SAMPLES, SIZE, compare, word
+from pico8_capture import DEFAULT
+from signal_run import (BOOT, CART_API, DRAWS, HOST_API, SAMPLES, SIZE, check_coverage,
+                        compare, coverage_probe, word)
+
+
+class CoverageTests(unittest.TestCase):
+    def test_cart_has_a_call_site_for_every_safe_function(self):
+        sites = re.findall(rb'__watch\("(\w+)"', coverage_probe())
+        self.assertEqual({s.decode() for s in sites}, CART_API)
+        self.assertFalse(CART_API & HOST_API)
+
+    @unittest.skipUnless(os.environ.get('TEST_PICO8') == '1', 'requires trusted PICO-8')
+    def test_official_cart_exercises_the_public_gameplay_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / 'home').mkdir()
+            (work / 'out').mkdir()
+            check_coverage(DEFAULT, work)
 
 
 class SignalTests(unittest.TestCase):

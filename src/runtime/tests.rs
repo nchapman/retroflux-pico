@@ -29,6 +29,16 @@ fn run(program: &Program) -> (Vec<Vec<Value>>, usize) {
     (output.0, vm.fuel)
 }
 
+#[test]
+fn rawlen_counts_bytes_and_ignores_table_fallbacks() {
+    let program = Program::compile(
+        br#"local a=setmetatable({5,false,9},{__len=function() return 42 end})
+        printh(rawlen(a),rawlen("abc"))"#,
+    )
+    .unwrap();
+    assert_eq!(run(&program).0, [vec![Value::int(3), Value::int(3)]]);
+}
+
 fn check_all(source: &[u8], expected: &[Value]) {
     let mut program = Program::compile(source).unwrap();
     let (actual, fuel) = run(&program);
@@ -498,4 +508,68 @@ fn pairs_matches_ordinary_mark_for_sparse_array_and_long_key() {
     );
     assert_eq!(actual, ordinary);
     assert_eq!(fuel, ordinary_fuel);
+}
+
+#[test]
+fn inext_starts_without_a_key_and_stops_at_the_first_raw_hole() {
+    let program = Program::compile(
+        br#"
+        local a=setmetatable({15,false,17,[5]=20,[0]=90},{__index=function() return 42 end})
+        for i,v in inext,a do printh(i,v) end
+        printh(inext(a,3))
+        printh(inext(a,4))
+        printh(inext(a,-0.5))
+        printh(inext(a,'1'))
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&program).0,
+        [
+            vec![Value::int(1), Value::int(15)],
+            vec![Value::int(2), Value::Bool(false)],
+            vec![Value::int(3), Value::int(17)],
+            vec![Value::Nil],
+            vec![Value::int(5), Value::int(20)],
+            vec![Value::int(0), Value::int(90)],
+            vec![Value::int(1), Value::int(15)],
+        ]
+    );
+}
+
+#[test]
+fn string_index_returns_nil_outside_the_string_and_terminates_all() {
+    let program = Program::compile(
+        br#"
+        local s='ab'
+        printh(s[-3],s[-2],s[-1],s[0],s[1],s[2],s[3])
+        local n=0
+        for v in all(s) do
+            n+=1
+            if n>2 then break end
+            printh(v)
+        end
+        printh(n)
+    "#,
+    )
+    .unwrap();
+    let a = Value::name("a");
+    let b = Value::name("b");
+    assert_eq!(
+        run(&program).0,
+        [
+            vec![
+                Value::Nil,
+                a.clone(),
+                b.clone(),
+                Value::Nil,
+                a.clone(),
+                b.clone(),
+                Value::Nil
+            ],
+            vec![a],
+            vec![b],
+            vec![Value::int(2)],
+        ]
+    );
 }

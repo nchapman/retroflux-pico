@@ -19,7 +19,7 @@ PCM probes and the paced gameplay audio pilot, not the full 25-game goal.
 ## Start with Signal Run
 
 Load [Signal Run](../examples/signal-run.p8) in PICO-8 and type `run`.
-It boots into 20 two-second panels, then flies the course on autopilot.
+It boots into 25 two-second panels, then flies the course on autopilot.
 Use left/right to change panels, O to hold or resume the sequence, or X to
 skip to flight. Hold stops page progression, not the console clock or audio.
 On the input panel O enables a six-button test; press O+X together to leave it.
@@ -34,8 +34,13 @@ autopilot or left to revisit the tests. Catch pulses to build a streak.
 | 11–14 | Fixed-point arithmetic, seeded random sequences, RAM and register reads, closures, tables, strings and coroutine results |
 | 15–17 | Held buttons and repeats, all eight instruments in sequence, two-channel music loop and fade |
 | 18 | Guest clock and update count; moving markers at full and half cadence inside a 60 Hz callback, not a separate 30 Hz callback test |
-| 19 | Sweeps: rising triangle, falling saw, alternating phaser siren and pulse zaps, half a second each |
-| 20 | Arcade: fading organ under a noise burst, a bouncing phaser and a custom vibrato bell struck twice |
+| 19 | Rounded rectangles and ovals, outlined and filled at several radii |
+| 20 | Cursor, pen, outlined and underlined text, padded inline glyphs, map alias and textured lines |
+| 21 | Bitwise operations, shifts, rotation, sign and clamping |
+| 22 | Metatables, raw table access, packed arguments and iteration |
+| 23 | Fixed-point RAM and reload, save slot round trip, string conversion, clock aliases, pixel readback, SFX channel and camera reset |
+| 24 | Sweeps: rising triangle, falling saw, alternating phaser siren and pulse zaps, half a second each |
+| 25 | Arcade: fading organ under a noise burst, a bouncing phaser and a custom vibrato bell struck twice |
 
 To jump straight to the sound lab, press X to fly, then left to reach
 **arcade** and left again for **sweeps**. Move away and back to replay a
@@ -43,6 +48,11 @@ panel. The sweep traces show programmed keys, not measured pitch. The arcade
 playhead marks scheduled cues: listen for the effects staying clear while the
 organ changes level and for a clean stop before flight. These are original
 sounds, not extracts from the gameplay cartridges.
+
+Signal Run uses its own `retroflux_signal_run_v1` save namespace. Panel 23
+temporarily writes slot 63 and restores its previous value. The pause-menu
+entry restarts the tests in the desktop player. The SDK currently accepts
+`menuitem` and `printh` without providing the player menu or log output.
 
 Numeric panels show measured values in hexadecimal. The two thin strips at
 y=114–115 encode up to eight raw 16.16 results, four per row, low bit first,
@@ -61,8 +71,8 @@ python -B tools/signal_run.py --reference .retroflux/captures/signal-XXXXXXXX
 
 The first command runs the trusted default player (or `--binary PATH`) on a
 private copy of the original example. It samples the first draw of every
-15-draw interval during startup, then all 120 initial gameplay draws: 280 PNGs
-across 2,520 draws. The SDK example skips its installation step and runs the
+15-draw interval during startup, then all 120 initial gameplay draws: 320 PNGs
+across 3,120 draws. The SDK example skips its installation step and runs the
 same Lua with no input. Comparison truncates official RGB to RGB565 but does
 not normalize black or skip mismatches. Counts are pixel occurrences over
 sampled draws only; absolute draw numbers start at 1 and coordinates at 0.
@@ -77,8 +87,28 @@ flipped and stretched sprite sampling, text placement, table lookups,
 estimate accounts for startup time
 and skipped draws separately from the VM safety limit. It approximates
 instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
-With a matching private font, all 280
-Signal Run samples matched 0.2.7 at RGB565. This does not establish full game parity.
+With a matching private font the comparison requires all 320 samples
+to match at RGB565. This does not establish full game parity.
+
+### API coverage
+
+A fresh `tools/signal_run.py` run (including `mise run verify`) also checks
+a separate, instrumented copy before collecting screenshots. It enumerates
+the public function names in the official cart environment before loading
+the fixture, then traces direct calls while entering every panel. It fails
+if the inventory changes or any of the 107 gameplay functions is not called.
+The [two explicit lists](../tools/signal_run.py) account for 137 functions
+on 0.2.7. The remaining 30 cover host commands, file and peripheral access,
+and operations that interrupt the frame loop. In particular, `flip` has
+separate headless tests; the screenshot harness itself uses `extcmd` and
+`stop`. Signal Run never writes a cartridge, accesses serial devices, or
+starts another cart. Underscore-prefixed internals are not probed.
+
+This is function coverage, not exhaustive argument or register coverage.
+For example, it checks the returned SFX channel but not every `stat` code.
+The SDK uses a deterministic seed on guest `reset()`; official reseeding
+can vary with the cart. The cart tests camera reset without comparing that
+seed. Reusing a saved reference does not re-run the live API inventory.
 
 This compares video only. `cargo test --test signal_run` exercises reset,
 input and sound on the SDK without PICO-8. `python -B tools/test_signal_run.py`
