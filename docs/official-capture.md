@@ -274,6 +274,51 @@ These checks used separate output directories, not replacement baselines:
   the recording contains no mouse samples. Neither the table order nor a
   specific offscreen mouse position is guaranteed by the recorded inputs.
 
+### Check a token-limit failure before adding a probe
+
+The earlier Birds with Guns observations above are not a repeatable baseline
+for the current pin. With the frozen recording verified, two fresh `-x`
+launches of its original PNG in 0.2.7 reported `program too large` and
+`8209 / 8192 tokens` **before any instrumentation**. The converted `.p8`
+reported the same limit. `-run` did not print that diagnostic, so this result
+is specific to the capture path. A timeout alone is not evidence of a token
+overflow. Do not remove guest code or substitute a different PNG to get a
+recording.
+
+After `mise run doctor`, reproduce the check from the repository root with
+the private environment configured. `route` verifies the recording checksum
+and cartridge identity. `run` distinguishes the player's explicit size error
+from an ordinary timeout; the probe below prints only that diagnostic.
+
+```sh
+PYTHONPATH=tools .retroflux/oracle-env/bin/python -B - <<'PY'
+from pathlib import Path
+import tempfile
+import game_audio as audio
+import pico8_capture as pico
+
+case = 'birds-with-guns'
+path, cart, _, checksum = audio.route(case, audio.routes()[case], None)
+print(case, checksum)
+for attempt in range(2):
+    with tempfile.TemporaryDirectory(dir=pico.PRIVATE) as directory:
+        work = Path(directory)
+        (work / 'home').mkdir()
+        (work / 'out').mkdir()
+        (work / path.name).write_bytes(cart)
+        try:
+            pico.run(pico.DEFAULT, work, path.name, 5)
+        except ValueError as error:
+            output = getattr(error.__cause__, 'stdout', None) or b''
+            if b'program too large' not in output:
+                raise
+            print(attempt + 1, 'program too large',
+                  output.split(b'program too large', 1)[1].strip().splitlines()[0])
+        else:
+            raise SystemExit('size error not reproduced')
+PY
+```
+
 ## Replay an existing recording
 
 Use your licensed PICO-8 installation and a trusted single-file `.p8.png`
