@@ -33,6 +33,13 @@ pub(super) struct Voice {
     pub volume: f32,
     pub music: bool,
     pub phase: f32,
+    // The second oscillator survives rests even when the primary restarts.
+    #[cfg(feature = "pico8-027")]
+    #[serde(default)]
+    secondary: u16,
+    #[cfg(feature = "pico8-027")]
+    #[serde(default)]
+    noise_clock: u16,
     noise_phase: f32,
     noise_value: f32,
 }
@@ -47,6 +54,10 @@ impl Voice {
             phase: if restart { 0.0 } else { self.phase },
             noise_phase: if restart { 0.0 } else { self.noise_phase },
             noise_value: self.noise_value,
+            #[cfg(feature = "pico8-027")]
+            secondary: self.secondary,
+            #[cfg(feature = "pico8-027")]
+            noise_clock: if restart { 0 } else { self.noise_clock },
             ..Self::default()
         }
     }
@@ -57,23 +68,49 @@ impl Voice {
         if self.plain() {
             self.noise_phase = 0.0;
             // A 440 Hz square advances 1307/65536 turns, not 1308.
-            self.phase = (self.phase + (step * 65536.0).trunc() as f32 / 65536.0).fract();
+            // Undo f32 Hz conversion error before truncating fractional steps.
+            let delta = (step * 65536.0 + 0.0005) as u16;
+            self.phase = (self.phase + f32::from(delta) / 65536.0).fract();
+            #[cfg(feature = "pico8-027")]
+            {
+                self.secondary = if self.instrument == 7 {
+                    self.secondary
+                        .wrapping_add((u32::from(delta) * 127 / 128) as u16)
+                } else {
+                    (self.phase * 65536.0) as u16
+                };
+            }
         } else {
+            #[cfg(feature = "pico8-027")]
+            if self.instrument == 6 {
+                self.noise_clock = self.noise_clock.wrapping_add((step * 65536.0) as u16);
+            }
             self.phase += step as f32;
         }
     }
 
     #[inline]
+    #[cfg(feature = "pico8-027")]
+    pub fn noise_tick(&mut self) {
+        // Noise latches the phase at the start of each 183-sample tick.
+        // This clock is separate from the floating-point noise filter.
+        self.secondary = self.noise_clock;
+    }
+
     pub fn plain(&self) -> bool {
-        cfg!(feature = "pico8-027") && self.filters == 0 && !self.custom && self.instrument <= 5
+        cfg!(feature = "pico8-027")
+            && self.filters == 0
+            && !self.custom
+            && matches!(self.instrument, 0..=5 | 7)
     }
 
     // Unfiltered periodic waves measured in the 0.2.7 mixer. Preserve
     // truncation at the oscillator, gain and volume stages separately.
     fn plain_sample(&self, gain: f32) -> f32 {
         let p = (self.phase * 65536.0) as i32;
+        let triangle = |phase: i32| (16384 - (phase - 32768).abs()) * 3 / 4;
         let sample = match self.instrument {
-            0 => (16384 - (p - 32768).abs()) * 3 / 4,
+            0 => triangle(p),
             // Tilted triangle peaks seven eighths of the way through.
             1 => p.min((65535 - p) * 7) * 24572 / 57344 - 12286,
             2 => (p - 32768) / 4,
@@ -83,14 +120,26 @@ impl Voice {
             }
             5 if p < 32768 => 8192 - (p - 16384).abs(),
             5 => (16384 - (p - 49152).abs()) * 2 / 3 - 8192,
+            #[cfg(feature = "pico8-027")]
+            7 => triangle(p) + triangle(i32::from(self.secondary)) / 2,
             _ => unreachable!(),
         };
         let level = self.volume * 7.0;
-        let pcm = ((sample * 3 / 2) as f32 * level / 8.0).trunc() / 32768.0;
+        let mixed = if self.instrument == 7 {
+            sample
+        } else {
+            sample * 3 / 2
+        };
+        let pcm = (mixed as f32 * level / 8.0).trunc() / 32768.0;
         if self.music { pcm * gain } else { pcm }
     }
 
     pub fn changed(&self, old: &Self) -> bool {
+        if self.plain() && old.plain() {
+            return self.instrument != old.instrument
+                || self.volume != old.volume
+                || self.frequency != old.frequency;
+        }
         self.instrument != old.instrument
             || (self.volume - old.volume).abs() > 0.1
             || (self.frequency - old.frequency).abs() > 0.01 * self.frequency.min(old.frequency)

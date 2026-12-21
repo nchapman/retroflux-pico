@@ -76,6 +76,9 @@ With the same Python environment and trusted installation described below:
 python -B tools/test_audio_probe.py
 python -B tools/audio_probe.py
 python -B tools/audio_probe.py --reference .retroflux/captures/audio-XXXXXXXX
+python -B tools/audio_probe.py --case effects
+python -B tools/audio_probe.py --case music
+python -B tools/audio_probe.py --case mix
 ```
 
 The first live run opens a small desktop player window for up to 12 seconds.
@@ -95,10 +98,32 @@ sound beyond the comparison window are errors.
 
 Two official runs agreed on all 46,848 samples after alignment. The experimental
 `pico8-027` profile matched every sample for triangle, tilted triangle, saw,
-square, pulse and organ. Noise and phaser still differ from their first samples.
-This test does not establish game audio parity, startup latency, other pitches,
-music sequencing, filters or multi-channel mixing. Default FAKE-08 acceptance
-uses its own mixer behavior and still compares unaligned output.
+square, pulse, organ and phaser. Noise still differs from its first sample.
+The [sequence probe](../examples/audio-sequence.p8) tests three more cases,
+each with the same window length. Pass the matching `--case` on replay:
+
+- `effects`: a square-wave control and all seven note effects, including
+  slides into and out of rests and both arpeggio rates.
+- `music`: two successive patterns at speed 4, square then triangle.
+- `mix`: simultaneous square and triangle SFX on channels 1 and 2.
+
+All three matched exactly in local testing. These cases do not establish
+startup latency, arbitrary mixing levels, custom instruments or filters.
+Default FAKE-08 acceptance still compares unaligned output.
+
+### Frozen gameplay audio pilot
+
+Run `python -B tools/game_audio.py --case pico-frogger --steps 300` with the
+private standard suite installed. This reuses the verified digital inputs and
+callback wrapper below, records two isolated desktop runs, then compares the
+first two seconds (44,100 samples) from first sound with the unmodified cart
+in the SDK. It prints each onset, the recording checksum and first difference.
+The temporary game copies and WAVs are deleted. Use only with trusted carts.
+
+Official repeats have sometimes diverged during gameplay. Treat such runs
+as inconclusive, not as a candidate pass or a new acceptance baseline. Even
+on a self-matching pair the SDK differed at aligned sample zero. The compact
+wrapper's input and timing limitations also apply here.
 
 ## Standard gameplay diagnostic (0.2.7)
 

@@ -35,6 +35,12 @@ fn official_plain_notes_match_attack_pitch_and_release() {
     // relative to the first nonzero sample of a 0.2.7 audio_rec WAV.
     for (instrument, expected) in [
         (
+            7,
+            [
+                -231, -423, 6228, 6104, 1470, 2752, -15456, 8569, 4625, 3288, -115, 0,
+            ],
+        ),
+        (
             0,
             [
                 -231, -423, 6264, 6065, 1701, 2987, -15206, 5916, 10276, 8847, -97, 0,
@@ -104,6 +110,136 @@ fn official_square_restarts_after_a_rest_at_lower_pitch_or_volume() {
         let pcm: Vec<_> = (0..9).flat_map(|_| audio.render(&ram)).collect();
         let actual = [0, 24, 25, 49, 50, 63, 100, 734].map(|i| pcm[5856 + i][0]);
         assert_eq!(actual, expected, "key {key}, volume {volume}");
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_phaser_keeps_secondary_phase_across_rests() {
+    for (first, speed, expected) in [
+        (0, 8, [-107, -201, 2790, -1152, -6654, -5052]),
+        (7, 8, [-196, -378, 4998, -1680, -12306, -10625]),
+        (6, 8, [-225, -437, 5733, 203, -14189, -12508]),
+        (6, 1, [-131, -222, 3809, 5115, -9137, -11319]),
+    ] {
+        let mut ram = square();
+        ram[SOUND + 65..SOUND + 68].copy_from_slice(&[speed, 0, 0]);
+        for i in [0, 1, 2, 4, 5, 6] {
+            let w = if i < 4 { first } else { 7 };
+            ram[SOUND + 2 * i] = 33 | (w << 6);
+            ram[SOUND + 2 * i + 1] = 14 | (w >> 2);
+        }
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let pcm: Vec<_> = (0..9).flat_map(|_| audio.render(&ram)).collect();
+        let offset = 4 * 183 * usize::from(speed);
+        assert_eq!(
+            [0, 1, 24, 63, 100, 500].map(|i| pcm[offset + i][0]),
+            expected,
+            "first {first}, speed {speed}"
+        );
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_saw_uses_integer_octave_steps() {
+    for (key, expected) in [
+        (23, [-164, 4599, -8029, -6486, -3661]),
+        (36, [-160, 378, -2258, -1538, 4614]),
+        (45, [-154, 1155, -10104, -3702, -1803]),
+        (59, [-138, 4536, -10481, 1861, 2961]),
+        (63, [-130, -6048, -2320, 8662, -7980]),
+    ] {
+        let mut ram = square();
+        ram[SOUND] = key | 128;
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let pcm: Vec<_> = (0..2).flat_map(|_| audio.render(&ram)).collect();
+        assert_eq!(
+            [0, 63, 100, 734, 1463].map(|i| pcm[i][0]),
+            expected,
+            "key {key}"
+        );
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_music_switches_after_the_last_sample_of_the_pattern() {
+    let mut ram = square();
+    ram[SONG..SONG + 8].copy_from_slice(&[64, 0, 66, 67, 64, 1, 194, 67]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[4, 0, 0]);
+    ram[SOUND + 68..SOUND + 70].copy_from_slice(&[21, 8]);
+    ram[SOUND + 68 + 65] = 4;
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0]);
+    let pcm: Vec<_> = (0..32).flat_map(|_| audio.render(&ram)).collect();
+    assert_eq!(
+        [23423, 23424, 23425, 23426].map(|i| pcm[i][0]),
+        [0, -138, -265, -380]
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_effects_use_discrete_ticks_and_crossfade_changes() {
+    let mut ram = square();
+    ram[SOUND + 67] = 0;
+    for i in 0..32 {
+        let note = i % 4;
+        ram[SOUND + 2 * i] = 192 + 33 + note as u8 * 3;
+        ram[SOUND + 2 * i + 1] = ((i / 4) as u8) << 4 | if note == 3 { 0 } else { 8 };
+    }
+    let mut audio = Audio::default();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let pcm: Vec<_> = (0..64).flat_map(|_| audio.render(&ram)).collect();
+    // Fractional steps in the downward slide affect the phase at the
+    // transition to vibrato, even though both notes are square waves.
+    assert_eq!(pcm[5856 + 357][0], 575);
+    assert_eq!(pcm[2 * 5856 + 24][0], 2150);
+    for (fx, expected) in [
+        (
+            1,
+            [0, 0, -8, -17, 233, 917, -1745, -4040, 4607, -4607, -4607],
+        ),
+        (
+            2,
+            [
+                -953, -3554, 4607, 4607, -4607, -4607, 4607, -4607, -4607, -4535, -71,
+            ],
+        ),
+        (
+            3,
+            [
+                -431, -3671, 4607, 4607, -4607, -863, 4607, -4607, -4607, -4535, -71,
+            ],
+        ),
+        (4, [0, 0, -8, -17, 233, -917, 1745, 3968, 0, -3968, 62]),
+        (
+            5,
+            [
+                -431, -3671, 4598, 4589, -4373, -3689, 2861, -638, -4607, -566, 8,
+            ],
+        ),
+        (
+            6,
+            [
+                -431, -3671, 4607, 4607, -4607, -4607, -4607, 4607, -4607, 4535, 71,
+            ],
+        ),
+        (
+            7,
+            [
+                -431, -3671, 4607, 4607, -4607, -4607, 4607, 4607, -4607, -4535, 71,
+            ],
+        ),
+    ] {
+        assert_eq!(
+            [5, 50, 183, 184, 208, 403, 733, 1464, 1540, 4392, 4454].map(|i| pcm[5856 * fx + i][0]),
+            expected,
+            "fx {fx}"
+        );
     }
 }
 

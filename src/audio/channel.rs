@@ -77,6 +77,28 @@ fn hz(key: u8) -> f32 {
     HZ[usize::from(key)]
 }
 
+fn pitch(key: u8, plain: bool) -> f32 {
+    if plain {
+        console_pitch(f32::from(key))
+    } else {
+        hz(key)
+    }
+}
+
+// Single-note saw sweeps and slides place interpolation *before* the
+// phase-step truncation and octave shift. The final entry bridges B to C.
+fn console_pitch(note: f32) -> f32 {
+    const OCTAVE: [u16; 13] = [
+        523, 554, 587, 622, 659, 698, 740, 784, 831, 880, 932, 984, 1046,
+    ];
+    let key = note as usize;
+    let i = key % 12;
+    let hz = blend(f32::from(OCTAVE[i]), f32::from(OCTAVE[i + 1]), note.fract());
+    let step = (f64::from(hz) * 65536.0 / RATE) as u32;
+    let delta = (step << (key / 12)) >> 3;
+    delta as f32 * (RATE as f32 / 65536.0)
+}
+
 struct Playback {
     pitch: f32,
     length: f64,
@@ -85,6 +107,100 @@ struct Playback {
 }
 
 impl Cursor {
+    fn note(
+        &mut self,
+        sound: &Sound<'_>,
+        voice: &mut Voice,
+        control: &Controls,
+        play: &Playback,
+        pos: f64,
+        rate: f64,
+    ) {
+        let speed = sound.speed().max(1);
+        let n = pos as usize;
+        let lo = sound.0[n * 2];
+        let hi = sound.0[n * 2 + 1];
+        let key = lo & 63;
+        let volume = f32::from(hi >> 1 & 7) / 7.0;
+        let effect = hi >> 4 & 7;
+        let slide_out = cfg!(feature = "pico8-027")
+            && effect == 1
+            && self.prev_volume > 0.0
+            && hi & 128 == 0
+            && sound.0[64] == 0;
+        if volume > 0.0 || slide_out {
+            voice.key = key;
+            voice.volume = volume;
+            voice.instrument = lo >> 6 | (hi & 1) << 2;
+            voice.custom = hi & 128 != 0;
+            voice.filters = sound.0[64];
+            voice.music = play.music;
+            let plain = voice.plain();
+            voice.frequency = pitch(key, plain) * play.pitch;
+            let ticks = (pos * f64::from(speed) + 1e-7) as usize;
+            let t = if plain {
+                (ticks % usize::from(speed)) as f32 / f32::from(speed)
+            } else {
+                pos.fract() as f32
+            };
+            match effect {
+                1 if plain => {
+                    // Interpolate semitones first, then adjacent table entries.
+                    let note = blend(f32::from(self.prev_key & 63), f32::from(key), t);
+                    voice.frequency = console_pitch(note) * play.pitch;
+                    voice.volume = blend(self.prev_volume, volume, t);
+                }
+                1 => {
+                    voice.frequency = blend(hz(self.prev_key), voice.frequency, t);
+                    if self.prev_volume > 0.0 {
+                        voice.volume = blend(self.prev_volume, volume, t);
+                    }
+                }
+                2 if plain => {
+                    let depth = [0, 1, 2, 1, 0, -1, -2, -1][ticks / 2 % 8];
+                    voice.frequency *= 1.0 + depth as f32 / 128.0;
+                }
+                2 => {
+                    let wobble = ((7.5 * pos / rate).fract() - 0.5).abs() - 0.25;
+                    voice.frequency =
+                        blend(voice.frequency, voice.frequency * 1.0594631, wobble as f32);
+                }
+                3 => voice.frequency *= 1.0 - t,
+                4 => voice.volume *= t,
+                5 => voice.volume *= 1.0 - t,
+                fx @ (6 | 7) => {
+                    let multiplier = (if speed <= 8 { 8 } else { 4 }) >> (fx - 6);
+                    let sub = if plain {
+                        (ticks / (16 / multiplier)) & 3
+                    } else {
+                        (f64::from(multiplier as u8) * 7.5 * pos / rate) as usize & 3
+                    };
+                    voice.frequency = pitch(sound.0[((n & !3) + sub) * 2] & 63, plain);
+                }
+                _ => {}
+            }
+            if control.octave_down {
+                voice.frequency *= 0.5;
+            }
+            #[cfg(feature = "pico8-027")]
+            if voice.instrument == 6 {
+                let ticks = pos * f64::from(speed);
+                if (ticks - ticks.round()).abs() < 1e-7 {
+                    voice.noise_tick();
+                }
+            }
+            if plain && voice.volume == 0.0 {
+                *voice = voice.silent();
+            } else {
+                voice.advance(control.dt);
+            }
+        }
+        if n != self.position as usize {
+            self.prev_key = key;
+            self.prev_volume = volume;
+        }
+    }
+
     #[inline(always)]
     fn advance(&mut self, ram: &[u8], voice: &mut Voice, control: &Controls, play: Playback) {
         let Some(id) = self.id else {
@@ -120,51 +236,7 @@ impl Cursor {
             self.position = sound.wrap(self.position);
         }
         if pos < 32.0 {
-            let n = pos as usize;
-            let lo = sound.0[n * 2];
-            let hi = sound.0[n * 2 + 1];
-            let key = lo & 63;
-            let volume = f32::from(hi >> 1 & 7) / 7.0;
-            if volume > 0.0 {
-                voice.key = key;
-                voice.frequency = hz(key) * play.pitch;
-                voice.volume = volume;
-                voice.instrument = lo >> 6 | (hi & 1) << 2;
-                voice.custom = hi & 128 != 0;
-                voice.filters = sound.0[64];
-                voice.music = play.music;
-                let t = pos.fract() as f32;
-                match hi >> 4 & 7 {
-                    1 => {
-                        voice.frequency = blend(hz(self.prev_key), voice.frequency, t);
-                        if self.prev_volume > 0.0 {
-                            voice.volume = blend(self.prev_volume, volume, t);
-                        }
-                    }
-                    2 => {
-                        let wobble = ((7.5 * pos / rate).fract() - 0.5).abs() - 0.25;
-                        voice.frequency =
-                            blend(voice.frequency, voice.frequency * 1.0594631, wobble as f32);
-                    }
-                    3 => voice.frequency *= 1.0 - t,
-                    4 => voice.volume *= t,
-                    5 => voice.volume *= 1.0 - t,
-                    fx @ (6 | 7) => {
-                        let multiplier = (if speed <= 8 { 8 } else { 4 }) >> (fx - 6);
-                        let sub = (f64::from(multiplier) * 7.5 * pos / rate) as usize & 3;
-                        voice.frequency = hz(sound.0[((n & !3) + sub) * 2] & 63);
-                    }
-                    _ => {}
-                }
-                if control.octave_down {
-                    voice.frequency *= 0.5;
-                }
-                voice.advance(control.dt);
-            }
-            if n != self.position as usize {
-                self.prev_key = key;
-                self.prev_volume = volume;
-            }
+            self.note(&sound, voice, control, &play, pos, rate);
         }
         // Length counts elapsed notes, not the absolute position after
         // an offset or wrap. Music does not trim trailing silent notes.

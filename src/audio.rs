@@ -258,13 +258,24 @@ impl Audio {
 
     fn advance_music(&mut self, ram: &[u8], dt: f64) {
         let m = &mut self.music;
-        m.tick += TICKS_PER_SECOND * dt;
+        let step = TICKS_PER_SECOND * dt;
+        let before = m.tick;
+        m.tick += step;
+        if cfg!(feature = "pico8-027") && (m.tick - m.tick.round()).abs() < 1e-8 {
+            m.tick = m.tick.round();
+        }
         m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).clamp(0.0, 1.0);
         if m.slope < 0.0 && m.gain == 0.0 {
             self.start_pattern(ram, -1);
             return;
         }
-        if m.tick < m.duration {
+        // The official player emits the entire final tick before switching.
+        let elapsed = if cfg!(feature = "pico8-027") {
+            before
+        } else {
+            m.tick
+        };
+        if elapsed < m.duration {
             return;
         }
         let tracks = pattern(ram, m.pattern);
@@ -279,6 +290,9 @@ impl Audio {
         }
         m.count = m.count.wrapping_add(1);
         self.start_pattern(ram, next);
+        if cfg!(feature = "pico8-027") && self.music.pattern >= 0 {
+            self.music.tick = step;
+        }
     }
 
     pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {

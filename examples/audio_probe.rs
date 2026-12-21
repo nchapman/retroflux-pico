@@ -7,9 +7,21 @@ use retroflux_test_host::TestHost;
 use std::io::{self, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (_, source) = include_str!("audio-probe.p8")
-        .split_once("__lua__\n")
-        .unwrap();
+    let mode = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "0".into())
+        .parse::<u8>()?;
+    let cart = match mode {
+        0 => include_str!("audio-probe.p8"),
+        1..=3 => include_str!("audio-sequence.p8"),
+        _ => return Err("unknown audio probe".into()),
+    };
+    let (_, source) = cart.split_once("__lua__\n").unwrap();
+    let source = if mode == 0 {
+        source.to_owned()
+    } else {
+        format!("mode={mode}\n{source}")
+    };
     let png = support::cart(source.as_bytes());
     let mut host = TestHost::<Core>::load(Content::Bytes(&png))?;
     host.run_frames(181)?;

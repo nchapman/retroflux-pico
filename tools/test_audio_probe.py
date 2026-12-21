@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import wave
 
+import game_audio
 from audio_probe import LENGTH, SPAN, aligned, compare, read_wav
 
 
@@ -26,6 +27,18 @@ class AudioProbeTests(unittest.TestCase):
         for raw in [bytes(2 * LENGTH), b'\x01\x00', b'\x01\x00' * (LENGTH + 1)]:
             with self.subTest(size=len(raw)), self.assertRaises(ValueError):
                 aligned(raw)
+
+    def test_game_window_compares_internal_silence_without_realigning(self):
+        raw = struct.pack('<h', -5) + bytes(2 * (game_audio.LENGTH - 1))
+        with redirect_stdout(StringIO()) as output:
+            reference = game_audio.aligned('A', bytes(6) + raw + bytes(8))
+            replay = game_audio.aligned('B', raw)
+            self.assertTrue(game_audio.compare('matched', reference, replay))
+            replay[-1] = 3
+            self.assertFalse(game_audio.compare('changed', reference, replay))
+        self.assertIn('first diff 44099', output.getvalue())
+        with self.assertRaises(ValueError):
+            game_audio.aligned('short', raw[0:-2])
 
     def test_require_mono_22050_hz_signed_16_bit_recording(self):
         with tempfile.TemporaryDirectory() as directory:
