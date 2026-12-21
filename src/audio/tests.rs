@@ -525,6 +525,58 @@ fn desktop_square_filters_feed_damped_pcm_back_into_echo() {
 }
 
 #[test]
+fn echo_keeps_silent_notes_active_and_clocks_their_pitch_until_retrigger() {
+    // Channel 1, one triangle note, then a muted note at a different pitch.
+    // Desktop stat(47/51) and PCM after three 2196-sample callbacks.
+    for header in [0, 24, 48] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 4].copy_from_slice(&[17, 10, 29, 0]);
+        ram[SOUND + 64..SOUND + 68].copy_from_slice(&[header, 4, 0, 0]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        for note in [3, 6, 9] {
+            audio.render_into(&ram, &mut [[0; 2]; 2196]);
+            let expected = if header == 0 { (-1, -1) } else { (0, note) };
+            assert_eq!(
+                (stat(&mut audio, &ram, 17), stat(&mut audio, &ram, 21)),
+                expected
+            );
+        }
+        ram[SOUND + 64] = 0;
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let mut pcm = [[0; 2]; 213];
+        audio.render_into(&ram, &mut pcm);
+        let expected = if header == 0 {
+            [35, 82, 1179, -1794, -2188, -2551, -3369, -2728, -10012]
+        } else {
+            [147, 284, 1024, -9772, -9565, -9200, 7916, -9025, -1740]
+        };
+        assert_eq!(
+            [1, 2, 12, 63, 64, 65, 112, 192, 212].map(|i| pcm[i][0]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn child_fade_in_uses_the_parents_echo_send() {
+    // The custom instrument has the opposite echo setting from its parent.
+    for (parent, expected) in [(24, [36, 76, 118]), (0, [-43, -84, -122])] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[17, 74]);
+        ram[SOUND + 64..SOUND + 70].copy_from_slice(&[24 - parent, 4, 0, 0, 24, 142]);
+        ram[SOUND + 132..SOUND + 134].copy_from_slice(&[parent, 16]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[ONE, ONE]);
+        let mut pcm = [[0; 2]; 187];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!([184, 185, 186].map(|i| pcm[i][0]), expected);
+    }
+}
+
+#[test]
 fn echo_clocks_the_silent_first_tick_of_a_fade_in() {
     // Two independent desktop takes per header, triangle at key 17.
     for (header, expected) in [

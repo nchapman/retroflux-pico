@@ -109,6 +109,14 @@ struct Playback {
 }
 
 impl Playback {
+    fn has_echo(&self, sound: &Sound<'_>) -> bool {
+        let filters = self
+            .parent
+            .as_ref()
+            .map_or(sound.0[64], |parent| parent.filters);
+        !(filters / 24).is_multiple_of(3)
+    }
+
     fn plain_pitch(&self, note: f32) -> f32 {
         match &self.parent {
             Some(parent) => console_pitch(note + parent.transpose) * parent.bend,
@@ -146,7 +154,8 @@ impl Cursor {
         // Header bit 0 is inaudible on all eight unfiltered instruments.
         let filters = sound.0[64] & !1;
         let slide_out = effect == 1 && self.prev_volume > 0.0 && filters == 0;
-        if volume > 0.0 || slide_out || hi & 128 != 0 {
+        let echo = play.has_echo(sound);
+        if volume > 0.0 || slide_out || hi & 128 != 0 || echo {
             voice.key = key;
             voice.volume = volume;
             voice.instrument = lo >> 6 | (hi & 1) << 2;
@@ -245,10 +254,9 @@ impl Cursor {
                     voice.noise_tick();
                 }
             }
-            // An echo send keeps the oscillator running through the muted
-            // first tick of a fade-in, as it does for custom voices.
-            let muted_attack = effect == 4 && !(voice.filters / 24).is_multiple_of(3);
-            if plain && voice.volume == 0.0 && !muted_attack {
+            // Echo clocks the pitch of rests and muted fade-in ticks alike.
+            // Retriggering the channel inherits that oscillator phase.
+            if plain && voice.volume == 0.0 && !echo {
                 *voice = voice.silent();
             } else if !voice.custom {
                 voice.advance(control.dt);
@@ -314,7 +322,7 @@ impl Cursor {
                 end = end.min(f64::from(stop));
                 bounded = true;
             }
-            if !sound.looping() {
+            if !sound.looping() && !play.has_echo(&sound) {
                 end = end.min(f64::from(control.audible_end(id, &sound)));
             }
         }
