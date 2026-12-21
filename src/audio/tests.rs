@@ -116,6 +116,51 @@ fn official_completed_sfx_retains_phase_through_idle() {
 }
 
 #[test]
+fn desktop_phaser_after_a_finished_noise_burst() {
+    // Signal Run's hiss and bounce on channel 1, without the fading organ.
+    let mut ram = vec![0; 65536];
+    for i in 0..4 {
+        let note = SOUND + i * 2;
+        ram[note] = 128 + 30 - 6 * i as u8;
+        ram[note + 1] = 0x50 | (13 - 2 * i as u8);
+        ram[note + 68] = 192 + 36 + 12 * (i % 2) as u8;
+        ram[note + 69] = 0x30 | (13 - 2 * i as u8);
+    }
+    ram[SOUND + 65] = 5;
+    ram[SOUND + 68 + 65] = 4;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    let mut pcm = [[0; 2]; 2196];
+    audio.call(&ram, "sfx", &[0, ONE]);
+    for _ in 0..4 {
+        audio.render_into(&ram, &mut pcm);
+    }
+    audio.call(&ram, "sfx", &[ONE, ONE]);
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1, 2, 20, 64, 81, 183, 366, 731].map(|i| pcm[i][0]),
+        [55, 97, -1379, -3453, 5178, -5769, -1124, 4705]
+    );
+}
+
+#[test]
+fn desktop_phaser_immediately_after_noise_uses_the_last_tick() {
+    let mut ram = vec![0; 65536];
+    // Same channel, no idle release: noise at key 33, then a phaser drop.
+    ram[SOUND..SOUND + 4].copy_from_slice(&[128 + 33, 13, 192 + 36, 0x3d]);
+    ram[SOUND + 65] = 4;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let mut pcm = [[0; 2]; 2196];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1, 2, 20, 64, 81, 183, 366, 731].map(|i| pcm[4 * 183 + i][0]),
+        [-8495, -13710, 2210, -1184, 6603, -6888, 2004, 7972]
+    );
+}
+
+#[test]
 fn desktop_restarted_phaser_keeps_both_release_phases() {
     let mut ram = square();
     ram[SOUND + 1] = 15;

@@ -587,6 +587,12 @@ impl Channel {
         if next.changed(&self.voice) {
             if self.fade <= 0.0 {
                 self.tail = self.voice.clone();
+                // A completed noise burst clocks one last tick at the start
+                // of release. A direct switch to a phaser instead retains
+                // the previous tick's phase on the incoming voice.
+                if self.tail.console_noise && self.main.id.is_none() {
+                    self.tail.noise_tick();
+                }
             }
             self.fade = 1.0;
             next.phase = next.phase.fract();

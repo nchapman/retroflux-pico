@@ -191,6 +191,19 @@ same sustained key-33 recording; channel 0 differed at aligned sample 3
 custom instruments, pitch changes and arbitrary interruptions aren't verified
 by the instrument probe.
 
+### Noise into phaser
+
+To isolate Signal Run's arcade bounce, run the cart's sound setup without
+`music(1,700,1)`. Trigger `sfx(9,1)` on update 1 and `sfx(10,1)` on
+update 25. Two 54-update paced 0.2.7 captures matched across 19,764 samples.
+The bounce alone matched the SDK, but after the hiss it first differed at
+sample 8,785 (zero-based). The phaser's secondary oscillator inherited the
+start of the last noise tick instead of the start of its release. Retaining
+the release position fixed the entire recording. A direct noise-to-phaser
+note change without a release still needs the last tick's start. Both
+transitions have PCM checks in `src/audio/tests.rs`. The organ fade varied
+between official captures, so the full mix isn't an exact reference.
+
 ### Filter and custom instrument probes
 
 On the paced 0.2.7 player, a key-17 square at volume 1 and speed 20 on
