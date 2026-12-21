@@ -57,13 +57,15 @@ pub(super) struct Console<'a, F> {
     pub input: &'a mut Input,
     pub frame: u64,
     pub sampled: bool,
+    pub skipped_draw: bool,
 }
 impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
     fn charge_cpu(&mut self, cycles: u32) {
         self.bus.cycles = self.bus.cycles.saturating_add(cycles);
     }
     fn draw_due(&mut self) -> bool {
-        self.timing.draw_due()
+        self.skipped_draw = !self.timing.draw_due();
+        !self.skipped_draw
     }
     fn sample(&mut self, poll: Poll) {
         self.timing.poll(poll, &mut self.bus.cycles);

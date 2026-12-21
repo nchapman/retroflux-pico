@@ -38,6 +38,34 @@ fn paced_audio_applies_commands_before_the_next_desktop_buffer() {
 }
 
 #[test]
+fn paced_audio_includes_the_catch_up_update_after_a_missed_sixty_hz_draw() {
+    let png = support::cart(
+        b"
+        poke(0x3200,225,14)
+        poke(0x3241,2)
+        n=0
+        function _update60()
+            n+=1
+            if n==7 then sfx(0,1) end
+        end
+        function _draw()
+            if n==5 then for i=1,100 do cls(i) end end
+        end",
+    );
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&png), &[("pico_audio_clock", "paced")])
+            .unwrap();
+    host.run_frames(1 + 12).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!(samples.len(), 4392);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(|i| samples[i].left),
+        [0, -125, -251, -377, -503, -629]
+    );
+    assert!(samples[2196..].iter().all(|sample| sample.left == 0));
+}
+
+#[test]
 fn paced_audio_waits_for_the_thirty_hz_update_when_due_between_steps() {
     // Buffer 41 is due after 245 host steps, halfway through update 123.
     let png = support::cart(

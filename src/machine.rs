@@ -31,7 +31,7 @@ enum PacedSteps {
 #[derive(Serialize, Deserialize, Default)]
 struct State {
     frames: u64,
-    // Zero on the yield before _update; the following callback earns both steps.
+    // The next update earns both steps after a 30 Hz yield or missed 60 Hz draw.
     #[serde(default)]
     paced_steps: PacedSteps,
     vm: Option<Vm>,
@@ -139,6 +139,7 @@ impl Machine {
             timing: &mut state.timing,
             frame: state.frames,
             sampled: false,
+            skipped_draw: false,
         };
         console.bus.cycles = console.timing.pending;
         state
@@ -154,6 +155,10 @@ impl Machine {
                 PacedSteps::Waiting
             } else if matches!(state.paced_steps, PacedSteps::Waiting) {
                 PacedSteps::Pair
+            } else if console.skipped_draw {
+                // A missed 60 Hz draw runs the catch-up update before
+                // the desktop mixer consumes the next callback.
+                PacedSteps::Waiting
             } else {
                 PacedSteps::Single
             };
