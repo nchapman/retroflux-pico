@@ -19,7 +19,7 @@ PCM probes and the paced gameplay audio pilot, not the full 25-game goal.
 ## Start with Signal Run
 
 Load [Signal Run](../examples/signal-run.p8) in PICO-8 and type `run`.
-It boots into 18 two-second panels, then flies the course on autopilot.
+It boots into 20 two-second panels, then flies the course on autopilot.
 Use left/right to change panels, O to hold or resume the sequence, or X to
 skip to flight. Hold stops page progression, not the console clock or audio.
 On the input panel O enables a six-button test; press O+X together to leave it.
@@ -34,6 +34,15 @@ autopilot or left to revisit the tests. Catch pulses to build a streak.
 | 11–14 | Fixed-point arithmetic, seeded random sequences, RAM and register reads, closures, tables, strings and coroutine results |
 | 15–17 | Held buttons and repeats, all eight instruments in sequence, two-channel music loop and fade |
 | 18 | Guest clock and update count; moving markers at full and half cadence inside a 60 Hz callback, not a separate 30 Hz callback test |
+| 19 | Sweeps: rising triangle, falling saw, alternating phaser siren and pulse zaps, half a second each |
+| 20 | Arcade: fading organ under a noise burst, a bouncing phaser and a custom vibrato bell struck twice |
+
+To jump straight to the sound lab, press X to fly, then left to reach
+**arcade** and left again for **sweeps**. Move away and back to replay a
+panel. The sweep traces show programmed keys, not measured pitch. The arcade
+playhead marks scheduled cues: listen for the effects staying clear while the
+organ changes level and for a clean stop before flight. These are original
+sounds, not extracts from the gameplay cartridges.
 
 Numeric panels show measured values in hexadecimal. The two thin strips at
 y=114–115 encode up to eight raw 16.16 results, four per row, low bit first,
@@ -52,8 +61,8 @@ python -B tools/signal_run.py --reference .retroflux/captures/signal-XXXXXXXX
 
 The first command runs the trusted default player (or `--binary PATH`) on a
 private copy of the original example. It samples the first draw of every
-15-draw interval during startup, then all 120 initial gameplay draws: 264 PNGs
-across 2,280 draws. The SDK example skips its installation step and runs the
+15-draw interval during startup, then all 120 initial gameplay draws: 280 PNGs
+across 2,520 draws. The SDK example skips its installation step and runs the
 same Lua with no input. Comparison truncates official RGB to RGB565 but does
 not normalize black or skip mismatches. Counts are pixel occurrences over
 sampled draws only; absolute draw numbers start at 1 and coordinates at 0.
@@ -68,7 +77,7 @@ flipped and stretched sprite sampling, text placement, table lookups,
 estimate accounts for startup time
 and skipped draws separately from the VM safety limit. It approximates
 instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
-With a matching private font, all 264
+With a matching private font, all 280
 Signal Run samples matched 0.2.7 at RGB565. This does not establish full game parity.
 
 This compares video only. `cargo test --test signal_run` exercises reset,

@@ -7,7 +7,7 @@ __lua__
 -- left from flight returns to the tests
 
 function _init()
- names=split('display,base,hidden,palette,shapes,lines,patterns,sprites,map,font,math,rng,memory,lua,input,sfx,music,timing')
+ names=split('display,base,hidden,palette,shapes,lines,patterns,sprites,map,font,math,rng,memory,lua,input,sfx,music,timing,sweeps,arcade')
  page=1
  age=-1
  hold=false
@@ -352,6 +352,101 @@ function song()
  print('pattern '..stat(54),6,103,10)
 end
 
+-- note and speed helpers for the sound lab (slots 3-11)
+function note(slot,i,key,w,v,fx)
+ poke(0x3200+slot*68+i*2,key+64*(w%4),
+  flr(w/4)%2+v*2+fx*16+(w>=8 and 128 or 0))
+end
+
+function speed(slot,n)
+ poke(0x3241+slot*68,n,0,0)
+end
+
+function play_sweeps()
+ if age==0 then
+  for slot=3,6 do speed(slot,7) end
+  for i=0,7 do
+   local slide=i==0 and 0 or 1
+   note(3,i,12+i*5,0,5,slide)
+   note(4,i,47-i*5,2,4,slide)
+   note(5,i,26+i%2*12,7,4,slide)
+   note(6,i,43-i*3,4,5,3)
+  end
+ end
+ if age%30==0 then sfx(3+flr(age/30),0) end
+end
+
+function sweeps()
+ local labels=split('rise,fall,siren,zap')
+ for i=0,3 do
+  local y=16+i*25
+  local active=flr(age/30)==i
+  local ink=active and 10 or 13
+  if active then rectfill(3,y,124,y+22,5) end
+  print(labels[i+1],7,y+9,active and 7 or 6)
+  -- trace the programmed keys, not a sample of mixer output
+  local last_y
+  for j=0,7 do
+   local k=band(peek(0x3200+(3+i)*68+j*2),63)
+   local x=34+j*12
+   local h=y+20-flr(k/2.5)
+   if j==0 or i==3 then pset(x,h,ink)
+   else line(x-12,last_y,x,h,ink) end
+   if i==3 then line(x,h,x+6,y+21,ink) end
+   last_y=h
+  end
+  if active then
+   local x=34+age%30*3
+   line(x,y+1,x,y+21,8)
+  end
+ end
+end
+
+function play_arcade()
+ if age==0 then
+  -- a pulsing organ bed, fading independently of channel 1
+  speed(8,8)
+  local bass={12,19,24,27,22,19,15,19}
+  for i=0,31 do
+   note(8,i,bass[1+i%8],5,4,i%2==0 and 4 or 5)
+  end
+  poke(0x3104,8,65,194,67)
+  music(1,700,1)
+  -- soft noise burst, two-note bounce and a custom vibrating bell
+  speed(9,5)
+  speed(10,4)
+  for i=0,3 do
+   note(9,i,30-i*6,6,6-i,5)
+   note(10,i,36+i%2*12,7,6-i,3)
+  end
+  speed(7,2)
+  speed(11,10)
+  for i=0,4 do note(7,i,24+i%2*7,0,7-i,5) end
+  note(11,0,32,15,6,2)
+  note(11,1,39,15,5,2)
+ elseif age==18 then sfx(9,1)
+ elseif age==42 then sfx(10,1)
+ elseif age==66 or age==78 then sfx(11,1)
+ elseif age==96 then music(-1,300) end
+end
+
+function arcade()
+ print('organ + fx / 2 channels',7,18,7)
+ local labels=split('fade in,hiss,bounce,bell x2,fade out')
+ local beats={0,18,42,66,96,120}
+ for i=1,5 do
+  local y=23+i*15
+  local active=age>=beats[i] and age<beats[i+1]
+  print(labels[i],7,y,active and 10 or 6)
+  rectfill(46,y,117,y+4,5)
+  local x=46+flr(beats[i]*0.6)
+  rectfill(x,y,45+flr(beats[i+1]*0.6),y+4,active and 10 or 12)
+  if i==4 then line(92,y,92,y+4,5) end
+ end
+ local x=46+flr(age*0.6)
+ line(x,35,x,105,7)
+end
+
 function timing()
  readout('clock',t())
  readout('updates',age+1)
@@ -361,10 +456,11 @@ function timing()
  circfill(9+2*flr(age%110/2),99,4,10)
 end
 
-panels={display,swatches,swatches,mapping,shapes,spokes,patterns,sprites,tiles,glyphs,numbers,randoms,memory,language,controls,sound,song,timing}
+panels={display,swatches,swatches,mapping,shapes,spokes,patterns,sprites,tiles,glyphs,numbers,randoms,memory,language,controls,sound,song,timing,sweeps,arcade}
 
 function enter(n)
- if page==17 then music(-1) end
+ if page==17 or page==20 then music(-1) end
+ if page==20 then sfx(-1,1) end
  sfx(-1,0)
  page=n
  age=0
@@ -373,10 +469,8 @@ end
 function _update60()
  local toggle=btn(4) and not was_o
  was_o=btn(4)
- if page>#names then
-  if btnp(0) then enter(#names) else fly() end
-  return
- end
+ -- Left from flight uses normal navigation so the last panel starts at age 0.
+ if page>#names and not btnp(0) then fly() return end
  if page==15 and hold then
   if not (btn(4) and btn(5)) then return end
   hold=false
@@ -410,6 +504,8 @@ function _update60()
    poke(0x3100,129,130,64,64)
    music(0)
   elseif age==99 then music(-1,300) end
+ elseif page==19 then play_sweeps()
+ elseif page==20 then play_arcade()
  end
 end
 

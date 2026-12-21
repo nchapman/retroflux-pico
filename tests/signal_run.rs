@@ -8,6 +8,13 @@ use native_retroflux_pico::{BUTTONS, Core};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
+fn press(host: &mut TestHost<Core>, button: usize) {
+    host.input.push([((0, BUTTONS[button]), 1)].into());
+    host.run_frames(1).unwrap();
+    host.input.push(Default::default());
+    host.run_frames(1).unwrap();
+}
+
 #[test]
 fn attract_mode_repeats_video_and_plays_the_pickup_sound() {
     let mut host = TestHost::<Core>::load(Content::Bytes(&fixture::signal_run())).unwrap();
@@ -23,7 +30,7 @@ fn attract_mode_repeats_video_and_plays_the_pickup_sound() {
     assert!(!active(0));
     assert!(active(15), "instrument demonstration");
     assert!(active(16), "two-channel sequence");
-    assert!(active(18), "autopilot picked up a pulse");
+    assert!(active(20), "autopilot picked up a pulse");
     host.reset().unwrap();
     host.run_frames(fixture::BOOT_DRAWS + 121).unwrap();
     assert_eq!(host.video.last_frame().unwrap().data, last);
@@ -31,15 +38,65 @@ fn attract_mode_repeats_video_and_plays_the_pickup_sound() {
 }
 
 #[test]
+fn sweeps_change_pitch_and_arcade_mix_stops_before_flight() {
+    let mut host = TestHost::<Core>::load(Content::Bytes(&fixture::signal_run())).unwrap();
+    host.run_frames(fixture::BOOT_DRAWS + 16).unwrap();
+    let audio = host.audio.samples();
+    // Skip the attack and tail; count positive crossings within each half-second cue.
+    const RATE: usize = 22_050;
+    const PANEL: usize = 2 * RATE;
+    let sweep = 18 * PANEL;
+    let crossings = |cue: usize, offset: usize| {
+        let start = sweep + cue * (RATE / 2) + offset;
+        audio[start..start + 600]
+            .windows(2)
+            .filter(|p| p[0].left <= 0 && p[1].left > 0)
+            .count()
+    };
+    assert!(crossings(0, 7200) > crossings(0, 1000) * 2, "rise");
+    assert!(crossings(1, 1000) > crossings(1, 7200) * 2, "fall");
+    assert!(crossings(2, 3000) > crossings(2, 1200), "siren up");
+    assert!(crossings(2, 3000) > crossings(2, 4200), "siren down");
+    assert!(crossings(3, 1200) > crossings(3, 9000) * 2, "zap decay");
+
+    let arcade = &audio[19 * PANEL..];
+    let peak = |age: usize| {
+        let start = age * RATE / 60;
+        arcade[start..start + 1470]
+            .iter()
+            .map(|p| p.left.unsigned_abs())
+            .max()
+            .unwrap()
+    };
+    assert!(peak(20) > peak(12), "noise burst");
+    assert!(peak(46) > peak(38), "bounce");
+    assert!(
+        peak(68) > peak(64) && peak(80) > peak(76),
+        "two bell strikes"
+    );
+    assert!(peak(96) > peak(112), "fade");
+    assert!(arcade[PANEL + 735..].iter().all(|p| p.left == 0));
+}
+
+#[test]
+fn leaving_arcade_during_the_noise_burst_cuts_both_channels() {
+    let mut host = TestHost::<Core>::load(Content::Bytes(&fixture::signal_run())).unwrap();
+    host.run_frames(2).unwrap();
+    press(&mut host, 5); // skip to flight
+    press(&mut host, 0); // back to arcade
+    host.run_frames(20).unwrap();
+    let before = host.audio.samples();
+    assert!(before[before.len() - 735..].iter().any(|p| p.left != 0));
+    press(&mut host, 5);
+    host.run_frames(6).unwrap();
+    let after = host.audio.samples();
+    assert!(after[after.len() - 1470..].iter().all(|p| p.left == 0));
+}
+
+#[test]
 fn page_hold_and_navigation_show_both_color_banks() {
     let mut host = TestHost::<Core>::load(Content::Bytes(&fixture::signal_run())).unwrap();
     host.run_frames(2).unwrap();
-    let press = |host: &mut TestHost<Core>, button| {
-        host.input.push([((0, BUTTONS[button]), 1)].into());
-        host.run_frames(1).unwrap();
-        host.input.push(Default::default());
-        host.run_frames(1).unwrap();
-    };
     press(&mut host, 4);
     press(&mut host, 1);
     let base = host.video.last_frame().unwrap().data.to_vec();

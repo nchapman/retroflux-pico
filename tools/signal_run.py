@@ -13,7 +13,7 @@ from PIL import Image
 from pico8_capture import DEFAULT, PRIVATE, ROOT, run
 
 PAGES = ('display base hidden palette shapes lines patterns sprites map font '
-         'math rng memory lua input sfx music timing').split()
+         'math rng memory lua input sfx music timing sweeps arcade').split()
 PAGE_LENGTH = 120
 BOOT = len(PAGES) * PAGE_LENGTH
 # One sample per instrument, plus the original 120 consecutive gameplay draws.
