@@ -67,16 +67,28 @@ also print a diagnostic after alignment but **cannot** pass the raw comparison.
 An unstable reference is blocked. The video command checks the selected moves,
 recording, player pin and saved RGB hashes before comparing all RGB565 pixels
 through the last observed frame. A saved 30 Hz trial observes only the end of
-each input pair. For noncompact 30 Hz trials the batch additionally runs
-`python -B tools/game_video.py --trial "$TRIAL" --host-steps` when the saved
-observations match. This takes fresh official screenshots before each update
-and after each draw. If the player skips a draw, the probe reads the live
+each input pair. The offline comparison reports raw GIF differences, including
+any artifacts of the recorder itself.
+
+For every noncompact trial the batch uses
+`python -B tools/game_video.py --trial "$TRIAL" --host-steps`. At 60 Hz this
+captures two independent sequences of official screenshots. At 30 Hz the
+first run takes screenshots before each update and after each draw. If the player skips a draw, the probe reads the live
 screen on entry to the next tick, before any input or completion check.
 It then independently captures every 60 Hz step with the
 same cart callbacks running on even steps. Both runs must agree in full RGB
 on every step and preserve every saved draw. Only then does it compare every
 SDK step in RGB565. Missing or inconsistent screens block coverage; no frame
 is duplicated to fill gaps. This does not establish physical input timing.
+
+The official GIF recorder can change pixels even on a still screen. An
+alternate palette fixture shows a grid on the first ten 60 Hz or six 30 Hz
+observations. For every GIF trial checked with `--host-steps`, a private
+still-image probe passes each opening screen back through the pinned player
+at the same cadence. Its PNG must reproduce the input exactly, and its GIF
+at the corresponding index must match the saved RGB hash. All later draws
+must match the saved hashes directly. The SDK is compared to the unmodified
+screens, including every pixel under the grid. Nothing is masked or aligned.
 
 Use `--screens` when generating trials to capture numbered PNGs at update
 boundaries instead of GIF flips. `review.tiff` stores one lossless page per

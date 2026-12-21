@@ -77,12 +77,12 @@ def main():
             continue
         folder, trial, event = selected[name]
         print(f"{name} at observation {event['frame']}: {event['event']}", flush=True)
-        video = run('game_video.py', folder)
+        if not trial.get('compact'):
+            full = video = run('game_video.py', folder, '--host-steps')
+        else:
+            video = run('game_video.py', folder)
+            full = None
         audio = run('game_audio.py', folder, '--case', name, '--full')
-        full = None
-        if video == 'matched' and trial['steps_per_update'] == 2 and not trial.get('compact'):
-            full = run('game_video.py', folder, '--host-steps')
-            print(f'{name}: full host video {full}', flush=True)
         outcome = status(video, audio, trial, full=full)
         counts[outcome] += 1
         print(f'{name}: {outcome} (observable video {video}, paced audio {audio})', flush=True)

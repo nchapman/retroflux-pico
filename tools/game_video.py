@@ -1,4 +1,4 @@
-"""Compare every official Glimmer trial observation to SDK video offline.
+"""Compare saved Glimmer observations offline or cross-check fresh official screens.
 
 Exit 0 for exact observable video, 1 for differences, 2 for blocked evidence.
 No audio, native controller polling or export parity is inferred.
@@ -18,6 +18,7 @@ from PIL import Image
 
 from game_audio import trial_route
 from game_inputs import routes
+from gif_probe import verify_gif
 from official_playtest import MODEL, mask, screen_sequence
 import pico8_capture as pico
 
@@ -102,31 +103,34 @@ def compare(gif, native, steps, stride):
     return frames - different, different, pixels, first
 
 
-def verify_steps(reviewed, boundaries, host):
-    if len(boundaries) != 2 * len(reviewed) or boundaries != host:
+def verify_steps(reviewed, boundaries, host, stride=2, *, gif_stack=None):
+    if len(boundaries) != stride * len(reviewed) or boundaries != host:
         raise ValueError('incomplete or inconsistent official host steps')
-    if host[1::2] != reviewed:
+    if gif_stack is not None:
+        verify_gif(reviewed, gif_stack, stride)
+    elif host[stride - 1::stride] != reviewed:
         raise ValueError('official host steps disagree with reviewed observations')
 
 
-def compare_steps(path, masks, gif, native):
+def compare_steps(path, masks, gif, native, stride):
     if hashlib.sha256(pico.DEFAULT.read_bytes()).hexdigest() != pico.PLAYER:
         raise ValueError('unexpected PICO-8 player revision')
     steps = len(masks)
-    reviewed = pico.frame_hashes(gif, steps // 2)
+    reviewed = pico.frame_hashes(gif, steps // stride)
     captures = []
     with tempfile.TemporaryDirectory(dir=pico.PRIVATE) as tmp:
         for half in (False, True):
             work = Path(tmp) / ('host' if half else 'boundaries')
             work.mkdir()
+            options = {'host_steps': half} if stride == 2 else {'screens': True}
             if pico.capture(pico.DEFAULT, work, path.read_bytes(), masks.hex().encode(),
-                            host_steps=half) != 2:
+                            **options) != stride:
                 raise ValueError('unexpected official cadence')
             stack = work / 'steps.tiff'
             hashes, _ = screen_sequence(work / 'out', steps, stack)
             captures.append(hashes)
-        verify_steps(reviewed, *captures)
-        print(f'Official boundaries and host steps agree: {steps}/{steps}, reviewed draws unchanged')
+        verify_steps(reviewed, *captures, stride, gif_stack=stack if gif.suffix == '.gif' else None)
+        print(f'Independent official screens agree: {steps}/{steps}, reviewed recording verified')
         return compare(stack, native, steps, 1)
 
 
@@ -134,7 +138,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--trial', type=Path, required=True, help='private official playtest directory')
     parser.add_argument('--host-steps', action='store_true',
-                        help='cross-check 30 Hz updates with independent official 60 Hz screenshots')
+                        help='cross-check every host step with independent official screenshots')
     args = parser.parse_args()
     os.umask(0o077)
     print('Replay:', shlex.join([sys.executable, '-B', *sys.argv]), flush=True)
@@ -149,9 +153,7 @@ def main():
     # each mask pair already duplicates the first step as in game_audio.
     native = subprocess.check_output(command, input=masks, cwd=pico.ROOT, timeout=600)
     if args.host_steps:
-        if stride != 2:
-            raise ValueError('expected 30 Hz trial')
-        matched, different, pixels, first = compare_steps(path, masks, gif, native)
+        matched, different, pixels, first = compare_steps(path, masks, gif, native, stride)
     else:
         matched, different, pixels, first = compare(gif, native, steps, stride)
     print(f'Observable RGB565 frames: {matched} matched, {different} differing, 0 blocked; '

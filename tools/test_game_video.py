@@ -1,5 +1,7 @@
 """ROM-free tests for full-route Glimmer video replay."""
+import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -56,6 +58,42 @@ class VideoTests(unittest.TestCase):
                 video.verify_steps(reviewed, frames, changed)
         with self.assertRaises(ValueError):
             video.verify_steps(reviewed[::-1], frames, frames)
+
+    @unittest.skipUnless(os.environ.get('TEST_PICO8') == '1', 'requires a trusted local PICO-8')
+    def test_alternate_palette_gif_requires_exact_screens_and_recorder_output(self):
+        # Black stays black on screen, but using an alternate palette entry
+        # makes the recorder add a blue grid during the opening flips.
+        for stride, affected in [(1, 10), (2, 6)]:
+            with self.subTest(stride=stride):
+                source = b"""pico-8 cartridge // http://www.pico-8.com
+version 42
+__lua__
+function _update""" + (b'60' if stride == 1 else b'') + b"""() end
+function _draw() pal(1,129,1) cls(0) pset(127,127,1) end
+"""
+                work = self.work / str(stride)
+                (work / 'home').mkdir(parents=True)
+                (work / 'out').mkdir()
+                data = video.pico.instrument(source, b'00' * 24)
+                (work / 'probe.p8').write_bytes(data)
+                video.pico.run(video.pico.DEFAULT, work, 'probe.p8', 5)
+                gif = work / 'out/probe_0.gif'
+                reviewed = video.pico.frame_hashes(gif, 24 // stride)
+                rgb = bytes(128 * 128 * 3 - 3) + bytes((17, 29, 53))
+                raw = hashlib.sha256(rgb).hexdigest()
+                self.assertNotEqual(reviewed[0], raw)
+                self.assertEqual(reviewed[affected], raw)
+                screen = Image.frombytes('RGB', (128, 128), rgb)
+                stack = work / 'steps.tiff'
+                screen.save(stack, save_all=True, append_images=[screen] * 23)
+                video.verify_gif(reviewed, stack, stride)
+                with self.assertRaises(ValueError):
+                    video.verify_gif([raw, *reviewed[1:]], stack, stride)
+                # An SDK error under a recorder grid pixel must still fail.
+                frame = bytes(video.FRAME_BYTES - 2) + bytes((0xe6, 0x10))
+                actual = bytearray(frame * 24)
+                actual[0] = 1
+                self.assertEqual(video.compare(stack, actual, 24, 1)[1:3], (1, 1))
 
     def test_no_offset_search_or_early_exit_at_30_hz(self):
         native = self.last + self.first + self.first + self.last
