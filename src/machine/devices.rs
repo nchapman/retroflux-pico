@@ -133,7 +133,18 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
         self.bus.ram.sample_graphics(name, a, b)
     }
     fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
+        // Include variable graphics costs charged on the bus, but not guest
+        // dispatch. Both counters use the same estimates as draw scheduling.
+        let before = self.bus.cycles;
         self.charge_cpu(super::timing::api_cost(name, args));
+        let result = self.device_call(name, args);
+        self.timing.charge_api(self.bus.cycles - before);
+        result
+    }
+}
+
+impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
+    fn device_call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, String> {
         let raw = |i: usize| args.get(i).map_or(0, Value::number);
         let int = |i| raw(i) >> 16;
         let address = || int(0) as u16 as usize;
@@ -258,7 +269,6 @@ impl<F> Console<'_, F> {
     fn status(addr: usize) -> Value {
         match addr {
             0 => Value::int(1),
-            1 | 2 => Value::Num(32768),
             4 | 6 | 31 | 100 => Value::string(vec![]),
             28 | 30 | 120..=122 => Value::Bool(false),
             101 => Value::Nil,
@@ -300,6 +310,9 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
             }
             if name == "stat" {
                 let addr = nums.first().copied().unwrap_or_default() >> 16;
+                if matches!(addr, 1 | 2) {
+                    return Ok(vec![self.timing.usage(self.bus.cycles, addr == 2)]);
+                }
                 if addr == 108 {
                     return Ok(vec![Value::int(self.audio.queued_pcm().into())]);
                 }

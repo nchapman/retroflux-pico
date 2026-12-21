@@ -85,8 +85,12 @@ for black, fractional drawing and map coordinates, clipping, line rounding,
 flipped and stretched sprite sampling, text placement, table lookups,
 `rnd(0)`, `rnd(table)` and the `-x` callback clock. The virtual workload
 estimate accounts for startup time
-and skipped draws separately from the VM safety limit. It approximates
-instruction and drawing costs, not a cycle-exact CPU or `stat(1)` reading.
+and skipped draws separately from the VM safety limit. `stat(1)` reports
+estimated total work and `stat(2)` the modeled device work as fractions of
+the current frame budget. In 0.2.7 `-x` probes, 5,000 arithmetic iterations
+raised only the first appreciably; 40 clears raised both by about 0.293 at
+30 Hz or 0.586 at 60 Hz. These are estimates, not host timings or cycle-exact
+readings. Unpriced API work can still underreport usage.
 With a matching private font the comparison requires all 320 samples
 to match at RGB565. This does not establish full game parity.
 

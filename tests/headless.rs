@@ -601,6 +601,82 @@ fn first_draw_shares_the_initial_thirtieth_with_boot_work() {
 }
 
 #[test]
+fn cpu_stats_distinguish_guest_work_and_bound_a_budget_loop() {
+    let mut host = load(
+        br#"
+        function _update60()
+         local a,b=stat(1),stat(2)
+         local x=0
+         for i=1,5000 do x+=i end
+         local c,d=stat(1),stat(2)
+         local k=0
+         while stat(1)<0.8 and k<150 do cls() k+=1 end
+         local e,f=stat(1),stat(2)
+         if a<0.02 and b<0.02 and c>0.07 and d<0.02
+         and k>20 and k<60 and e>=0.8 and f>0.5 and f<e then cls(8) end
+        end
+        function _draw() end
+    "#,
+    );
+    host.run_frames(3).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn first_30hz_update_includes_initialization_in_both_cpu_stats() {
+    let mut host = load(
+        br#"
+        function _init()
+         for i=1,40 do cls() end
+        end
+        function _update()
+         local a,b=stat(1),stat(2)
+         for i=1,20 do cls() end
+         local c,d=stat(1),stat(2)
+         if a>0.28 and a<0.32 and b>0.28 and b<0.32
+         and c>0.43 and c<0.46 and d>0.43 and d<0.46 then cls(8) end
+        end
+        function _draw() end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    host.run_frames(1).unwrap();
+    host.restore_state(&state).unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn flip_resets_cpu_stats_without_switching_the_callback_rate() {
+    for (start, end, expected) in [
+        ("", "", "0.293"),
+        ("function _update60()", "end function _draw() end", "0.586"),
+    ] {
+        let source = format!("{start}
+            for i=1,200 do cls() end
+            local over=stat(1)>1 and stat(2)>1
+            flip()
+            for i=1,40 do cls() end
+            if over and abs(stat(1)-{expected})<0.02 and abs(stat(2)-{expected})<0.02 then cls(8) end
+            flip()
+            {end}");
+        let mut host = load(source.as_bytes());
+        host.run_frames(3).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes()
+        );
+    }
+}
+
+#[test]
 fn explicit_flip_moves_the_overrun_check_to_the_first_flip() {
     // At 60 Hz 84 clears cost ~1.23 frames. Only work before the
     // first flip starts recovery; the final draw can extend it.
