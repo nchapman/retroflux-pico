@@ -129,6 +129,8 @@ function _draw() pal(1,129,1) cls(0) pset(127,127,1) end
         report.write_text(json.dumps(trial))
         with patch.object(game_audio, 'STANDARD', self.work):
             self.assertEqual(video.load_trial(self.work), (path, masks, 2, self.gif))
+            report.write_text(json.dumps(trial | {'model': 'muse-glimmer-1.5-30b'}))
+            self.assertEqual(video.load_trial(self.work), (path, masks, 2, self.gif))
             for change, reason in [({'moves': ['up+a']}, 'recording has 4'),
                                    ({'moves': ['idle', 'up+a']}, 'trial moves'),
                                    ({'moves': ['left', 'idle']}, 'invalid trial'),

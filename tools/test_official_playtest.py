@@ -16,17 +16,35 @@ import official_playtest as play
 
 class PlaytestTests(unittest.TestCase):
     def test_reject_public_plaintext_before_contacting_model(self):
-        with patch.dict(play.os.environ, {'PLAYTEST_BASE_URL': 'http://example.org/v1'}), \
+        with patch.dict(play.os.environ, {'RETROFLUX_DECISION_URL': 'http://192.0.2.1/v1/decisions'}), \
                 patch.object(play.http, 'build_opener') as opener:
             with self.assertRaisesRegex(ValueError, 'HTTPS'):
                 play.Player()
             opener.assert_not_called()
 
+    def test_overlay_hostname_is_pinned_without_changing_the_service_host(self):
+        with patch.dict(play.os.environ, {'DECISION_URL': 'http://private:8000/lane/v1/decisions'}, clear=True), \
+                patch.object(play.socket, 'gethostbyname', return_value='100.64.0.1'):
+            player = play.Player()
+            self.assertEqual(player.url, 'http://100.64.0.1:8000/lane/v1/decisions')
+            self.assertEqual(player.host, 'private:8000')
+
     def test_model_must_return_one_offered_choice(self):
-        self.assertEqual(play.parse_choice(' B\n', 2), 1)
-        for bad in ('', 'AB', 'A or B', 'C', None, 0):
+        move = dict(id='move', type='choice', choice='B')
+        self.assertEqual(play.parse_choice({'decisions': [move]}, 2), 1)
+        for bad in ([], [move, move], [None], [dict(move, choice='C')], [dict(move, choice='')],
+                    [dict(move, id='other')], [dict(move, type='text')]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                play.parse_choice(bad, 2)
+                play.parse_choice({'decisions': bad}, 2)
+
+    def test_explicit_file_never_falls_back_to_shell_or_expands_variables(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(play.os.environ, {
+                'RETROFLUX_DECISION_URL': 'http://localhost/v1/decisions'}):
+            path = Path(tmp) / '.env'
+            for value in ('', 'DECISION_URL=$RETROFLUX_DECISION_URL', 'DECISION_URL=x\nDECISION_URL=y'):
+                path.write_text(value)
+                with self.assertRaises(ValueError):
+                    play.Player(path)
 
     def test_chords_use_pico_button_order(self):
         self.assertEqual(play.mask('idle'), 0)
@@ -40,22 +58,26 @@ class PlaytestTests(unittest.TestCase):
         class Service:
             def open(self, request, timeout):
                 from io import BytesIO
-                if request.data is None:
-                    return BytesIO(b'{"data":[{"id":"muse-glimmer-1.5-30b"}]}')
+                self.url = request.full_url
                 self.payload = json.loads(request.data)
-                return BytesIO(b'{"choices":[{"finish_reason":"stop","message":{"content":"B"}}]}')
+                response = BytesIO(b'{"decisions":[{"id":"move","type":"choice","choice":"B"}]}')
+                response.status = 200
+                return response
 
         service = Service()
-        with patch.dict(play.os.environ, {'PLAYTEST_BASE_URL': 'http://localhost/v1'}, clear=True), \
-                patch.object(play.http, 'build_opener', return_value=service):
-            model = play.Player()
-            choice = model.choose('Cross the road', [], [('A: idle', b'pixel'), ('B: up', b'pixel')], 30)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(play.http, 'build_opener', return_value=service):
+            path = Path(tmp) / '.env'
+            path.write_text("DECISION_URL=ignored\nRETROFLUX_DECISION_URL='http://localhost/lane/v1/decisions'\n")
+            choice = play.Player(path).choose('Cross the road', [('up', b'pixel')],
+                                              [('idle', b'pixel'), ('up', b'pixel')], 30)
         self.assertEqual(choice, 1)
-        self.assertEqual(service.payload['model'], 'muse-glimmer-1.5-30b')
-        parts = service.payload['messages'][0]['content']
-        self.assertEqual(sum(p['type'] == 'image_url' for p in parts), 1)
-        self.assertIn('A: idle', str(parts))
-        self.assertIn('B: up', str(parts))
+        self.assertEqual(service.url, 'http://localhost/lane/v1/decisions')
+        self.assertEqual(service.payload, {
+            'state': 'Played: no image --up (30)--> image 1\nNow: image 1. Choices preview 30 frames.',
+            'images': ['data:image/png;base64,cGl4ZWw='], 'order_passes': 2,
+            'decisions': [dict(id='move', type='choice', instructions='Cross the road', options=[
+                dict(key='A', description='idle → image 1'), dict(key='B', description='hold up → image 1')])]
+        })
 
     def test_lab_decodes_all_buttons_and_releases(self):
         cart = b'original test content'

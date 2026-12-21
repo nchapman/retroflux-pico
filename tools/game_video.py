@@ -1,4 +1,4 @@
-"""Compare saved Glimmer observations offline or cross-check fresh official screens.
+"""Compare saved model observations offline or cross-check fresh official screens.
 
 Exit 0 for exact observable video, 1 for differences, 2 for blocked evidence.
 No audio, native controller polling or export parity is inferred.
@@ -19,7 +19,7 @@ from PIL import Image
 from game_audio import trial_route
 from game_inputs import routes
 from gif_probe import verify_gif
-from official_playtest import MODEL, mask, screen_sequence
+from official_playtest import TRIAL_PLAYERS, mask, screen_sequence
 import pico8_capture as pico
 
 SIZE = 128
@@ -28,7 +28,7 @@ FRAME_BYTES = SIZE * SIZE * 2
 
 def load_trial(folder):
     report = json.loads((folder / 'trial.json').read_text())
-    if not isinstance(report, dict) or report.get('model') != MODEL or report.get('player_sha256') != pico.PLAYER:
+    if not isinstance(report, dict) or report.get('model') not in TRIAL_PLAYERS or report.get('player_sha256') != pico.PLAYER:
         raise ValueError('unexpected trial model or PICO-8 revision')
     case_id = report['case']
     case = routes().get(case_id)
@@ -64,7 +64,7 @@ def load_trial(folder):
     if pico.frame_hashes(gif, steps // stride) != report['rgb_sha256']:
         raise ValueError('official RGB frame hashes differ from trial')
     print(f'{case_id}: {steps} input steps at 60 Hz, recording {checksum}')
-    print(f'{MODEL}, PICO-8 0.2.7 {pico.PLAYER}')
+    print(f"{report['model']}, PICO-8 0.2.7 {pico.PLAYER}")
     return path, masks, stride, gif
 
 

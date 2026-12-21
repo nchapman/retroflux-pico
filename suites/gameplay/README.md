@@ -21,19 +21,24 @@ Use `tools/official_playtest.py` for new routes. This is a separate adapter
 for the desktop player, not Lab's libretro `playtest` command. It uses the
 same digital P1 choices and hold semantics. Each turn starts independent
 PICO-8 0.2.7 processes with the chosen input prefix plus each possible hold.
-It sends the goal, the last three selected moves and their screens, and the
-labeled preview screenshots to `muse-glimmer-1.5-30b`. It does not send
-cartridges, audio, paths, or saves. Only use approved games and a trusted
-OpenAI-compatible vision service. Use HTTPS except for loopback or a
-trusted encrypted overlay (literal 100.64.0.0/10 address). Set
-`PLAYTEST_BASE_URL` (including `/v1`) and, if needed, `PLAYTEST_API_KEY`
-privately. The server must list the exact model and support multimodal
-chat completions. An unavailable model or invalid answer stops the trial.
+Each turn sends one Retroflux decision request: the goal, up to three
+recent moves, their screens and labeled previews. Identical images share
+a number, not an action. The service ranks choices with two order passes.
+No cartridges, audio, local paths or saves are sent.
+
+Use only approved games and the trusted decision lane. Set
+`RETROFLUX_DECISION_URL` to the full URL ending in `/v1/decisions` in the
+shell or pass a private `--env-file` with a literal assignment. The file
+replaces shell lookup; `DECISION_URL` is the legacy fallback in either source.
+Use HTTPS except for loopback or a trusted overlay resolving to 100.64.0.0/10.
+The URL selects the model. An invalid answer or unavailable service stops
+the trial. For Lab's libretro `playtest` use `--player model --env-file ../retroflux/.env`;
+the desktop adapter always uses the decision service.
 
 From the repository root with the official capture environment activated:
 
 ```sh
-python -B tools/official_playtest.py --case pico-frogger --decisions 12 --hold 30 \
+python -B tools/official_playtest.py --env-file ../retroflux/.env --case pico-frogger --decisions 12 --hold 30 \
   --goal 'Play Pico Frogger. X (a) starts the game after the title settles. Release before a new press. O (b) toggles graphics. Hop up across traffic, wait for gaps and use left or right to line up safe landings. Try to reach the far bank. After a loss resume playing.' \
   --choice idle --choice b --choice a --choice up --choice left --choice right --choice down
 ```
@@ -53,7 +58,7 @@ by the playtester to `python -B tools/game_audio.py --case pico-frogger
 count to match the trial; `--steps` controls replay length, not the two-second
 comparison window.
 
-## Check full Glimmer recordings
+## Check full model recordings
 
 ```sh
 python -B tools/game_video.py --trial "$TRIAL"
