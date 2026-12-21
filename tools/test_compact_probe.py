@@ -93,16 +93,16 @@ function f() obj.flip() obj:flip() myflip() obj.flip=true end
 class NativeTests(unittest.TestCase):
     def test_checked_host_replay_samples_each_step_and_blocks_changed_repeats(self):
         cart = HEADER + b'''function _init() cls(0) end
-function _update() printh('press:'..btnp()) end
+function _update() assert(not _ENV["_update60"]) printh('press:'..btnp()) end
 function _draw() cls(btn()) end
 '''
-        for register in (0, 255):
-            with self.subTest(register=register), tempfile.TemporaryDirectory() as tmp:
+        for deferred, register in ((False, 0), (True, 0), (False, 255), (True, 255)):
+            with self.subTest(deferred=deferred, register=register), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 (work / 'home').mkdir()
                 (work / 'out').mkdir()
                 source = cart.replace(b'cls(0)', f'cls(0) poke(0x5f5c,{register})'.encode())
-                data = instrument(source, b'01010202', 2, False, screens=True, checked=True, host=True)
+                data = instrument(source, b'01010202', 2, False, screens=True, checked=True, host=deferred)
                 (work / 'probe.p8').write_bytes(data)
                 lines = run(DEFAULT, work, 'probe.p8', 5)
                 if register:

@@ -75,8 +75,11 @@ For every noncompact trial the batch uses
 captures two independent sequences of official screenshots. At 30 Hz the
 first run takes screenshots before each update and after each draw. If the player skips a draw, the probe reads the live
 screen on entry to the next tick, before any input or completion check.
-It then independently captures every 60 Hz step with the
-same cart callbacks running on even steps. Both runs must agree in full RGB
+A second run takes the odd-step screen before input and independently reads
+the preceding result on entry to the next tick, including at completion.
+Both runs keep native 30 Hz callbacks: switching to a synthetic 60 Hz
+callback changes the CPU budget, guest-visible load and draw scheduling.
+Both runs must agree in full RGB
 on every step and preserve every saved draw. Only then does it compare every
 SDK step in RGB565. Missing or inconsistent screens block coverage; no frame
 is duplicated to fill gaps. This does not establish physical input timing.
@@ -119,7 +122,7 @@ These require paired 30 Hz masks, reject explicit flips, and check the live
 repeat delay and period before accepting each packed input. Nondefault
 registers prevent completion. Two fresh official screen sequences must agree
 on every host step. At 30 Hz a separate guarded native run must reproduce
-all reviewed draws; both 60 Hz runs advance the guest only on even steps
+all reviewed draws; both full-step runs use the two native schedules above
 and must preserve those draws too. Two additional guarded audio runs must
 match from sample zero. This verifies response to injected masks, not the
 desktop player's physical controller polling.

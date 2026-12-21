@@ -123,18 +123,19 @@ def compare_steps(path, masks, gif, native, stride, compact=None):
             raise ValueError('checked compact replay requires reviewed screens')
         # Compact 30 Hz trials need a guarded native run to verify every
         # saved draw, plus two independent captures of the full host clock.
-        schedules = (False, True, True) if compact == 2 else (False, True)
-        for index, half in enumerate(schedules):
+        schedules = (None, False, True) if compact == 2 else (False, True)
+        for index, deferred in enumerate(schedules):
             work = Path(tmp) / str(index)
             work.mkdir()
             if compact:
-                options = dict(compact=compact, screens=True, host_steps=half and stride == 2)
+                options = dict(compact=compact, screens=True, checked=True,
+                               host_steps=deferred if stride == 2 else None)
             else:
-                options = {'host_steps': half} if stride == 2 else {'screens': True}
+                options = {'host_steps': deferred} if stride == 2 else {'screens': True}
             if pico.capture(pico.DEFAULT, work, path.read_bytes(), masks.hex().encode(),
                             **options) != stride:
                 raise ValueError('unexpected official cadence')
-            if compact == 2 and not half:
+            if compact == 2 and deferred is None:
                 draws, _ = screen_sequence(work / 'out', steps // stride)
                 if draws != reviewed:
                     raise ValueError('guarded native capture differs from reviewed screens')

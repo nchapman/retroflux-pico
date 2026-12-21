@@ -33,7 +33,7 @@ def _packed(masks, stride):
 
 
 def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
-               screens=False, checked=False, host=False) -> bytes:
+               screens=False, checked=False, host=None) -> bytes:
     """Instrument a converted .p8 without minifying it. Inputs are hex P1 masks."""
     if type(stride) is not int or stride not in (1, 2):
         raise ValueError('expected stride 1 or 2')
@@ -56,7 +56,7 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
 
     if re.search(rb'\bfunction\s+flip\b|(?<![\w.:])flip\s*=(?!=)', code):
         raise ValueError('cannot instrument a replacement flip function')
-    if host and not (checked and screens and stride == 2):
+    if host is not None and not (checked and screens and stride == 2):
         raise ValueError('host capture requires checked 30 Hz screens')
     pads = bytes.fromhex(inputs.decode())
     if checked:
@@ -92,14 +92,12 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
         # The packed high bytes are valid only at the default repeat
         # settings. Reject any other delay or period before consuming input.
         advance = 'if peek2(0x5f5c)!=0 then stop() end ' + advance
-    if host:
-        # Capture the preceding step at tick entry, even after a missed
-        # draw. Advance the input and guest only on even host steps.
-        init += '\nlocal __rf_due'
-        clock = """if __rf_due!=nil then extcmd('screen',1) end
- if #__rf_pads==0 then printh('retroflux:complete:2') stop() end
- __rf_due=not __rf_due
- if __rf_due then return end"""
+    if host is not None:
+        # Read the previous result before checking completion, including
+        # after a skipped draw. Observe the next odd step before input.
+        init += '\nlocal __rf_pending'
+        clock = "if __rf_pending then extcmd('screen',1) end"
+        start = "extcmd('screen',1) __rf_pending=true"
     # Keep mask reads unless every reference calls btnp with a literal index.
     buttons = 'local e=(p or 0)==0 and __rf_edges or 0 return not b and e or e&1<<b!=0'
     if not screens and not re.search(rb'\bbtnp\b(?!\s*\(\s*[0-5]\s*[,\)])', code):
@@ -122,13 +120,16 @@ end
  poke(0x5f4c,__rf_edges)
  __rf_edges\\=256
 '''
-    if host:
+    if host is not None:
         draw = re.search(rb'\bfunction\s+_draw\s*\(\s*\)', code)
         if (not draw or len(re.findall(rb'\b_draw\b', code)) != 1
                 or re.search(rb'\blocal\s+function\s+_draw\b', code)):
             raise ValueError('expected a stable draw callback')
-        edits = [(draw.end(), draw.end(), b' if __rf_due then return end '),
-                 (update.start(), update.end(), b'function _update60()' + tick.encode())]
+        edits = [(update.end(), update.end(), tick.encode())]
+        if not host:
+            wrapper = (b" __rf_render() extcmd('screen',1) __rf_pending=false end "
+                       b"function __rf_render() ")
+            edits.append((draw.end(), draw.end(), wrapper))
         for begin, stop, replacement in sorted(edits, reverse=True):
             lua = lua[:begin] + replacement + lua[stop:]
         return header + marker + prelude.encode() + lua + rest[end:]

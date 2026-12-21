@@ -66,7 +66,7 @@ def instrument(cart, inputs, *, host_steps=None):
     pre, post = Path(__file__).with_suffix('.lua').read_bytes().split(b'-- @CART@')
     if host_steps is not None:
         post = Path(__file__).with_name('step_capture.lua').read_bytes()
-        post = post.replace(b'@HALF@', b'true' if host_steps else b'false')
+        post = post.replace(b'@DEFER@', b'true' if host_steps else b'false')
     header, marker, rest = cart.replace(b'\r\n', b'\n').partition(b'__lua__\n')
     if not marker or b'__rf_' in rest or re.search(rb'(?mi)^\s*#include\b', rest):
         raise ValueError('expected a standalone callback cart with no reserved __rf_ names')
@@ -102,7 +102,7 @@ def screen_hook(code):
 SHRINK_REVISION = 'c5e9977500f611742b933345b8224fb7be2ac382'
 
 
-def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False, checked=False, host=False):
+def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False, checked=False, host=None):
     import compact_probe
     tool = Path(os.environ.get('SHRINKO8', ''))
     if not tool.is_absolute() or tool.name != 'shrinko8.py' or not tool.is_file():
@@ -121,7 +121,9 @@ def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False, chec
     return result.read_bytes()
 
 
-def capture(binary, work, cart, inputs, *, screens=False, compact=None, host_steps=None):
+def capture(binary, work, cart, inputs, *, screens=False, compact=None, host_steps=None, checked=False):
+    if checked and not compact:
+        raise ValueError('repeat guard requires compact capture')
     (work/'home').mkdir()
     (work/'out').mkdir()
     (work/'game.p8.png').write_bytes(cart)
@@ -131,7 +133,7 @@ def capture(binary, work, cart, inputs, *, screens=False, compact=None, host_ste
     source = (work/'game.p8').read_bytes()
     if compact:
         probe = compact_copy(work, source, inputs, compact, screens=screens,
-                             checked=host_steps is not None, host=bool(host_steps))
+                             checked=checked or host_steps is not None, host=host_steps)
     else:
         probe = instrument(source, inputs, host_steps=host_steps)
         if screens:

@@ -67,6 +67,26 @@ function _draw() cls(3) end
             self.assertIn(b'retroflux:complete:1', lines)
             self.assertEqual(lines.count(b'press'), 2)
 
+    def test_both_host_schedules_keep_the_native_callback(self):
+        source = b'''pico-8 cartridge // http://www.pico-8.com
+version 42
+__lua__
+function _update()
+ if not _update60 then printh("native callback") end
+end
+function _draw() cls(1) end
+'''
+        for deferred in (False, True):
+            with tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                data = instrument(source, b'0000', host_steps=deferred)
+                (work / 'probe.p8').write_bytes(data)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                self.assertIn(b'retroflux:complete:2', lines)
+                self.assertEqual(lines.count(b'native callback'), 1)
+
     def test_host_steps_observe_the_framebuffer_even_when_draw_is_skipped(self):
         source = b'''pico-8 cartridge // http://www.pico-8.com
 version 42
