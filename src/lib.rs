@@ -49,6 +49,15 @@ impl Core {
         if self.0.step(buttons, store, &mut storage)? {
             frame.copy_save_ram_from(&storage)?;
         }
+        #[cfg(feature = "pico8-027")]
+        let audio = if self.0.paced {
+            if let Some(buffer) = self.0.paced_audio() {
+                frame.write_audio_pairs(&buffer)?;
+            }
+            false
+        } else {
+            audio
+        };
         if audio {
             frame.write_audio_pairs(&self.0.audio())?;
         }
@@ -58,6 +67,24 @@ impl Core {
 }
 
 impl Emulator for Core {
+    #[cfg(feature = "pico8-027")]
+    const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[retroflux_sdk::CoreOption {
+        key: "pico_audio_clock",
+        description: "Audio callback clock",
+        default: "standard",
+        values: &["standard", "paced"],
+    }];
+    #[cfg(feature = "pico8-027")]
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &["pico_audio_clock"];
+    #[cfg(feature = "pico8-027")]
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        self.0.paced = match (key, value) {
+            ("pico_audio_clock", "standard") => false,
+            ("pico_audio_clock", "paced") => true,
+            _ => return Err("unsupported clock".into()),
+        };
+        Ok(())
+    }
     const STATE_BYTES: usize = machine::STATE_BYTES;
     const SAVE_RAM_BYTES: usize = machine::SAVE_SIZE;
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {

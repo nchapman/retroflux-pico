@@ -113,8 +113,11 @@ All three matched exactly in local testing. The [levels probe](../examples/audio
 adds full-volume voices in unison, then changes one channel's pitch or waveform.
 It also matched all 46,848 samples. Moving the same two voices from channels
 1+2 to 2+3 changed the peaks. The observed transfer curve compresses the
-part beyond ±24,576 by 5:1 for each channel pair (0+1 and 2+3), then by 25:1
-for their sum. Integer division truncates toward zero at both stages.
+part beyond ±24,576 by 5:1 for each channel pair (0+1 and 2+3), then by
+5:1 for each bus sum and again by 5:1 for the final mix. Integer division
+truncates toward zero. Two in-phase key-33 triangles on channels 1 and 3
+measured 24,861 on the same bus but 26,001 with one music and one SFX
+voice at sample 74.
 These probes do not establish startup latency, custom instruments or filters.
 Default FAKE-08 acceptance still compares unaligned output.
 
@@ -182,12 +185,27 @@ first two seconds (44,100 samples) from first sound with the unmodified cart
 in the SDK. It prints each onset, the recording checksum and first difference.
 The temporary game copies and WAVs are deleted. Use only with trusted carts.
 
-Official repeats have sometimes diverged during gameplay. Treat such runs
-as inconclusive, not as a candidate pass or a new acceptance baseline. With the low
-header bit ignored, the SDK matched the opening 10,248 samples in a run
-where the two official recordings diverged at that same index (56 audio
-ticks). The first music change remains timing-sensitive. The compact
-wrapper's input and timing limitations also apply here.
+On macOS the gameplay diagnostic uses a controlled callback clock. With
+the asynchronous dummy driver a pulse every six updates produced gaps of
+11–17 ticks. Instead, the wrapper prints the input step after each update.
+The host drains SDL's disk output FIFO in whole pages as callbacks come
+due. The comparison still uses the player's own WAV, not the FIFO. Page
+size and initial buffering are empirical for this desktop build. Use
+`--unpaced` for the original dummy-driver comparison.
+
+The `pico8-027` SDK and export expose the startup option
+`pico_audio_clock=paced` for this experiment. Both sides budget 22,050
+samples per second and release a 2,196-sample buffer (12 ticks) when due.
+The SDK runs the BIOS step before submitting the first frozen mask. At
+30 Hz the wrapper samples the first of each pair of masks. Standard mode
+retains 735 samples every other step. Restore checkpoints with the same
+startup clock option; the host selects the clock, not the save state.
+
+The paced Pico Frogger pilot matched all 44,100 samples across repeated
+official captures and the SDK, including music changes and SFX. This does
+not establish unpaced playback latency or whole-game parity. Treat differing
+official repeats as inconclusive and missing captures as blocked. The compact
+wrapper's input and timing limitations still apply.
 
 ## Standard gameplay diagnostic (0.2.7)
 

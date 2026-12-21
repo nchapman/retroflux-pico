@@ -5,10 +5,51 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
+import audio_clock
 import game_audio
 from audio_probe import LENGTH, SPAN, aligned, compare, read_wav
+
+
+class AudioClockTests(unittest.TestCase):
+    def test_pace_full_pages_at_callback_boundaries(self):
+        for stride in (1, 2):
+            with self.subTest(stride=stride), tempfile.TemporaryFile() as fifo:
+                fifo.write(bytes(300000))
+                fifo.seek(0)
+                packets = []
+                def output():
+                    for step in range(stride, 301, stride):
+                        yield audio_clock.MARK + str(step).encode()
+                        packets.append(fifo.tell())
+                    yield audio_clock.DONE + str(stride).encode()
+                self.assertEqual(audio_clock.drive(output(), fifo.fileno(), 300), stride)
+                self.assertEqual(packets[6 // stride - 2], 0)
+                self.assertEqual(packets[6 // stride - 1], 4096)
+                # Fifty callbacks plus initial lead, rounded to whole pages.
+                self.assertEqual(packets[-1], 53 * 4392 // 4096 * 4096 + 4096 - 4 * 4096)
+
+    def test_clock_drains_a_page_across_partial_reads(self):
+        output = [audio_clock.MARK + str(i).encode() for i in (2, 4, 6)]
+        output.append(audio_clock.DONE + b'2')
+        with tempfile.TemporaryFile() as fifo:
+            fifo.write(bytes(4096))
+            fifo.seek(0)
+            read = audio_clock.os.read
+            with patch.object(audio_clock.os, 'read', lambda fd, n: read(fd, min(n, 1000))):
+                audio_clock.drive(output, fifo.fileno(), 6)
+            self.assertEqual(fifo.tell(), 4096)
+
+    def test_missing_steps_and_short_fifo_reads_fail_closed(self):
+        with tempfile.TemporaryFile() as fifo:
+            mark = audio_clock.MARK
+            for lines in ([mark + b'1', mark + b'3'], [audio_clock.DONE + b'1'],
+                          [mark + b'2', audio_clock.DONE + b'2'],
+                          [mark + b'2', mark + b'4', mark + b'6']):
+                with self.subTest(lines=lines), self.assertRaises(ValueError):
+                    audio_clock.drive(lines, fifo.fileno(), 6)
 
 
 class AudioProbeTests(unittest.TestCase):

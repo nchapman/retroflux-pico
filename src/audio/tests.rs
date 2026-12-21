@@ -333,6 +333,26 @@ fn official_effects_use_discrete_ticks_and_crossfade_changes() {
 
 #[cfg(feature = "pico8-027")]
 #[test]
+fn desktop_music_and_sfx_use_separate_peak_limiters() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[64, 1, 66, 67]);
+    for ch in [1, 3] {
+        let start = SOUND + 68 * ch;
+        ram[start..start + 2].copy_from_slice(&[33, 14]);
+        ram[start + 65] = 8;
+    }
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0]);
+    audio.call(&ram, "sfx", &[3 * ONE, 3 * ONE]);
+    let pcm = audio.render(&ram);
+    assert_eq!(
+        [49, 72, 74, 99, 100].map(|i| pcm[i][0]),
+        [-24643, 24972, 26001, -25965, -25743]
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
 fn official_loud_mix_limits_channel_pairs_before_summing() {
     // In-phase triangles, key 33, full volume. The pair boundaries matter
     // even when the sum of the individual samples is identical.
@@ -497,6 +517,38 @@ fn pause_release_half_rate_and_length_use_live_ram() {
 
 #[cfg(feature = "pico8-027")]
 #[test]
+fn desktop_fade_quantizes_non_binary_tick_fractions() {
+    let mut ram = square();
+    ram[SOUND + 1] = 10 | 0x50;
+    ram[SOUND + 65] = 7;
+    let mut audio = Audio::default();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let mut tone = [[0; 2]; 1281];
+    audio.render_into(&ram, &mut tone);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5, 6].map(|i| tone[i * 183 + 75][0].abs()),
+        [5758, 4933, 4112, 3287, 2465, 1640, 818]
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn stopped_music_cannot_resume_after_an_interrupting_effect() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
+    ram[SOUND + 68..SOUND + 70].copy_from_slice(&[225, 14]);
+    ram[SOUND + 68 + 65] = 1;
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0]);
+    audio.render(&ram);
+    audio.call(&ram, "music", &[-ONE]);
+    audio.call(&ram, "sfx", &[ONE, 0]);
+    let block = audio.render(&ram);
+    assert!(block[300..].iter().all(|sample| *sample == [0, 0]));
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
 fn immediate_music_stop_releases_the_square_voice() {
     let mut ram = square();
     ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
@@ -570,7 +622,7 @@ fn check_block(audio: &mut Audio, ram: &[u8]) {
                 paused,
             )
         });
-        [super::mix(samples); 2]
+        [super::mix(samples, reference.channels.each_ref().map(|ch| ch.music)); 2]
     });
     assert_eq!(audio.render(ram), expected);
     let actual = serde_json::to_string(audio).unwrap();

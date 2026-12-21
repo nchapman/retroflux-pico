@@ -38,6 +38,8 @@ pub(crate) struct Machine {
     ram: Ram,
     state: State,
     rebind_storage: bool,
+    #[cfg(feature = "pico8-027")]
+    pub paced: bool,
 }
 impl Machine {
     pub fn new(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -49,12 +51,26 @@ impl Machine {
             ram,
             state: State::default(),
             rebind_storage: false,
+            #[cfg(feature = "pico8-027")]
+            paced: false,
         })
     }
     pub fn reset(&mut self) {
         self.ram = Ram::new(&self.cart.rom);
         self.state = State::default();
         self.rebind_storage = false;
+    }
+    #[cfg(feature = "pico8-027")]
+    pub fn paced_audio(&mut self) -> Option<[[i16; 2]; 2196]> {
+        // One 2196-sample callback per twelve 183-sample ticks. Accumulate
+        // half samples at 60 Hz, excluding the pre-cart BIOS step.
+        let elapsed = self.state.frames.saturating_sub(1);
+        if (elapsed % 4392) * 735 % 4392 >= 735 || elapsed == 0 {
+            return None;
+        }
+        let mut buffer = [[0; 2]; 2196];
+        self.state.audio.render_into(&self.ram.0, &mut buffer);
+        Some(buffer)
     }
     pub fn audio_due(&self) -> bool {
         self.state.frames.is_multiple_of(2)

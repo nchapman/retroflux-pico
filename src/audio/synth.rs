@@ -149,7 +149,9 @@ impl Voice {
             7 => triangle(p) + triangle(i32::from(self.secondary)) / 2,
             _ => unreachable!(),
         };
-        let level = self.volume * 7.0;
+        // Fractional levels first truncate to 8 fractional bits, then
+        // to the mixer's 384 units per volume step.
+        let level = ((self.volume * 1792.0 + 0.0002) as i32 * 3 / 2) as f32 / 384.0;
         let mixed = if self.instrument == 7 {
             sample
         } else {

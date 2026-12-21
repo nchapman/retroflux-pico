@@ -117,19 +117,22 @@ fn duration(ram: &[u8], tracks: &[u8]) -> f64 {
     if ticks == 0 { 32.0 } else { f64::from(ticks) }
 }
 
-fn mix(channels: [i32; 4]) -> i16 {
+fn mix(channels: [i32; 4], music: [bool; 4]) -> i16 {
     if !cfg!(feature = "pico8-027") {
         return channels.iter().sum::<i32>().clamp(-32767, 32767) as i16;
     }
-    // In-phase two- and three-voice sweeps show two distinct slopes.
-    // Compress each pair first, then the combined signal. Preserve the
-    // sign of the excess so negative peaks also truncate toward zero.
-    fn compress(sample: i32, divisor: i32) -> i32 {
+    // In-phase sweeps show separate music and SFX buses. Each limits
+    // channel pairs, then their sum, before a final shared limiter.
+    fn compress(sample: i32) -> i32 {
         let dry = sample.clamp(-24576, 24576);
-        dry + (sample - dry) / divisor
+        dry + (sample - dry) / 5
     }
-    let [a, b, c, d] = channels;
-    compress(compress(a + b, 5) + compress(c + d, 5), 25) as i16
+    let bus = |is_music| {
+        let [a, b, c, d] =
+            std::array::from_fn(|i| if music[i] == is_music { channels[i] } else { 0 });
+        compress(compress(a + b) + compress(c + d))
+    };
+    compress(bus(false) + bus(true)) as i16
 }
 
 impl Audio {
@@ -251,9 +254,12 @@ impl Audio {
 
     fn start_pattern(&mut self, ram: &[u8], id: i32) {
         for ch in &mut self.channels {
+            if ch.music || cfg!(feature = "pico8-027") {
+                // An interrupting SFX must not resume a superseded track.
+                ch.pending = None;
+            }
             if ch.music {
                 ch.main.id = None;
-                ch.pending = None;
             }
         }
         if !(0..64).contains(&id) {
@@ -328,6 +334,12 @@ impl Audio {
     }
 
     pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {
+        let mut block = [[0; 2]; 735];
+        self.render_into(ram, &mut block);
+        block
+    }
+
+    pub(crate) fn render_into(&mut self, ram: &[u8], block: &mut [[i16; 2]]) {
         let paused = ram[0x5f2f] == 1;
         let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
         let sequencing = !paused && (0..64).contains(&self.music.pattern);
@@ -336,7 +348,6 @@ impl Audio {
         }
         let mut idle =
             std::array::from_fn::<_, 4, _>(|i| self.channels[i].begin_idle(&controls[i], paused));
-        let mut block = [[0; 2]; 735];
         if sequencing || !idle.iter().all(|&x| x) {
             for (sample, output) in block.iter_mut().enumerate() {
                 if sample != 0 && sequencing && (0..64).contains(&self.music.pattern) {
@@ -354,7 +365,7 @@ impl Audio {
                     }
                     samples[i] = ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
                 }
-                *output = [mix(samples); 2];
+                *output = [mix(samples, self.channels.each_ref().map(|ch| ch.music)); 2];
             }
         }
         for (ch, idle) in self.channels.iter_mut().zip(idle) {
@@ -362,6 +373,5 @@ impl Audio {
                 ch.skip_idle(block.len());
             }
         }
-        block
     }
 }

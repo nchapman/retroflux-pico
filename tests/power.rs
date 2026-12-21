@@ -4,6 +4,39 @@ use native_retroflux_pico::Core;
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
+#[cfg(feature = "pico8-027")]
+#[test]
+fn paced_audio_applies_commands_before_the_next_desktop_buffer() {
+    let png = support::cart(
+        b"
+        n=0
+        function _init()
+            poke(0x3200,225,14)
+            poke(0x3241,2)
+        end
+        function _update60()
+            n+=1
+            if n%6==3 then sfx(0,1) end
+        end
+        function _draw() cls(1) end",
+    );
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&png), &[("pico_audio_clock", "paced")])
+            .unwrap();
+    host.run_frames(6).unwrap();
+    assert!(host.audio.samples().is_empty());
+    host.run_frames(7).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!(samples.len(), 4392);
+    let attacks: Vec<_> = samples
+        .windows(2)
+        .enumerate()
+        .filter_map(|(i, p)| (p[0].left == 0 && p[1].left != 0).then_some(i + 1))
+        .collect();
+    assert_ne!(samples[0].left, 0);
+    assert_eq!(attacks, [2196]);
+}
+
 #[test]
 fn cartridge_load_then_init_then_first_thirty_hz_draw() {
     let png = support::cart(b"function _init() cls(8) end function _draw() pset(1,0,7) end");

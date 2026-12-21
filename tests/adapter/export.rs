@@ -52,8 +52,16 @@ fn exercise(core: LibretroCore, root: &Path, witness: &Witness) -> Result<(), Co
         system: root.join("system"),
         save: root.join("save"),
     };
-    let native = NativeSession::<Core>::load(Content::Bytes(&witness.png))?;
-    let mut pair = Parity::start(native, |host| core.start(host, Some(&path), dirs))?;
+    let native =
+        NativeSession::<Core>::load_with_options(Content::Bytes(&witness.png), witness.options)?;
+    let options = witness
+        .options
+        .iter()
+        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let mut pair = Parity::start(native, |host| {
+        core.start_with_options(host, Some(&path), dirs, options)
+    })?;
     replay(&mut pair, witness, 0)?;
     for _ in 0..2 {
         pair.reset(LibretroSession::reset)?;
@@ -100,7 +108,9 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
     let a = Witness::record(1);
     let b = Witness::record(8);
     assert!(a.frames[1].video != b.frames[1].video);
-    for title in [&a, &a, &b, &a] {
+    let paced = cfg!(feature = "pico8-027")
+        .then(|| Witness::configured(1, &[("pico_audio_clock", "paced")]));
+    for title in [&a, &a, &b, &a].into_iter().chain(paced.as_ref()) {
         #[expect(
             unsafe_code,
             reason = "the pinned loader requires an explicit trust decision"

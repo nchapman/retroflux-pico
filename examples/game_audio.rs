@@ -12,7 +12,17 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !(1..=3600).contains(&masks.len()) || masks.iter().any(|&mask| mask >= 64) {
         return Err("expected 1-3600 six-bit P1 masks".into());
     }
-    let mut host = TestHost::<Core>::load(Content::Bytes(&png))?;
+    let options = match std::env::args_os().nth(2) {
+        Some(arg) if arg == "--paced" => &[("pico_audio_clock", "paced")][..],
+        None => &[],
+        _ => return Err("expected --paced or no clock flag".into()),
+    };
+    let mut host = TestHost::<Core>::load_with_options(Content::Bytes(&png), options)?;
+    // The capture wrapper consumes mask 1 on the first callback, not
+    // during the SDK's initial BIOS step.
+    if !options.is_empty() {
+        host.run_frames(1)?;
+    }
     for mask in masks {
         host.input.push(
             BUTTONS

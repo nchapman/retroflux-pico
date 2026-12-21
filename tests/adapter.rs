@@ -64,6 +64,7 @@ impl From<Output<'_>> for Observation {
 }
 
 struct Witness {
+    options: &'static [(&'static str, &'static str)],
     png: Vec<u8>,
     frames: Vec<Observation>,
     states: Vec<Vec<u8>>,
@@ -73,8 +74,13 @@ impl Witness {
     // This session never resets or restores. A shared bug in both adapters'
     // rewind paths must not make a divergent continuation look correct.
     fn record(background: u8) -> Self {
+        Self::configured(background, &[])
+    }
+
+    fn configured(background: u8, options: &'static [(&str, &str)]) -> Self {
         let png = cartridge(background);
-        let mut session = NativeSession::<Core>::load(Content::Bytes(&png)).unwrap();
+        let mut session =
+            NativeSession::<Core>::load_with_options(Content::Bytes(&png), options).unwrap();
         let mut capture = Capture::default();
         let mut states = vec![];
         let mut frames = vec![];
@@ -89,6 +95,7 @@ impl Witness {
             states.push(session.capture_state(&mut capture.host(&mut pad)).unwrap());
         }
         Self {
+            options,
             png,
             frames,
             states,

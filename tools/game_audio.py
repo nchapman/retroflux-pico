@@ -13,6 +13,7 @@ import sys
 import tempfile
 import wave
 
+from audio_clock import record_paced
 from audio_probe import read_pcm, record
 import pico8_capture as pico
 
@@ -38,11 +39,14 @@ def source(binary, work, cart, inputs):
     return code
 
 
-def capture(binary, work, code, steps):
+def capture(binary, work, code, steps, paced):
+    if paced:
+        stride = record_paced(binary, work, code, steps)
+        return read_pcm(work / 'probe_0.wav'), stride
     output = record(binary, work, code, 8 + steps / 60)
     if not any(f'retroflux:complete:{s}'.encode() in output.splitlines() for s in (1, 2)):
         raise ValueError('official replay did not finish; check cart limits and callbacks')
-    return read_pcm(work / 'probe_0.wav')
+    return read_pcm(work / 'probe_0.wav'), 1
 
 
 def aligned(label, raw):
@@ -71,7 +75,10 @@ def main():
     parser.add_argument('--case', default='pico-frogger')
     parser.add_argument('--steps', type=int, default=300, help='60 Hz input steps from boot')
     parser.add_argument('--binary', type=Path, default=pico.DEFAULT, help='trusted PICO-8 executable')
+    parser.add_argument('--unpaced', action='store_true', help='use the original asynchronous dummy device')
     args = parser.parse_args()
+    paced = not args.unpaced
+    print('Audio clock:', 'paced (2196 samples)' if paced else 'unpaced')
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
     lock = json.loads((STANDARD / 'lock.json').read_text())
@@ -89,14 +96,24 @@ def main():
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp)
         code = source(binary, work, cart, inputs)
-        a = aligned('official A', capture(binary, work / 'a', code, args.steps))
-        b = aligned('official B', capture(binary, work / 'b', code, args.steps))
+        first, stride = capture(binary, work / 'a', code, args.steps, paced)
+        second, repeat_stride = capture(binary, work / 'b', code, args.steps, paced)
+        if stride != repeat_stride:
+            raise ValueError('unstable callback rate')
+        a = aligned('official A', first)
+        b = aligned('official B', second)
     stable = compare('official A vs B', a, b)
     if not stable:
         print('Unstable reference: SDK comparison is inconclusive')
-    raw = subprocess.check_output(['cargo', 'run', '--quiet', '--locked', '--release', '--features',
-                                   'pico8-027', '--example', 'game_audio', '--', path],
-                                  input=bytes.fromhex(inputs.decode()), cwd=pico.ROOT)
+    command = ['cargo', 'run', '--quiet', '--locked', '--release', '--features',
+               'pico8-027', '--example', 'game_audio', '--', path]
+    if paced:
+        command.append('--paced')
+    # Like the callback wrapper, sample the first mask of each 30 Hz pair.
+    masks = bytes.fromhex(inputs.decode())
+    if stride == 2:
+        masks = b''.join(bytes([mask, mask]) for mask in masks[::2])
+    raw = subprocess.check_output(command, input=masks, cwd=pico.ROOT)
     matches = compare('official A vs SDK', a, aligned('SDK', raw))
     return 0 if stable and matches else 1
 
