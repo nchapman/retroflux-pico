@@ -1,4 +1,6 @@
 """ROM-free checks for the reviewed gameplay gate."""
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +12,33 @@ import gameplay
 
 
 class GameplayTests(unittest.TestCase):
+    def test_deterministic_batch_omits_only_known_unstable_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = []
+            for name in gameplay.routes():
+                folder = Path(tmp) / name
+                folder.mkdir()
+                folders.append(str(folder))
+                trial = dict(case=name, recording_checksum=name, rgb_sha256=['a'], steps_per_update=1)
+                event = dict(recording_checksum=name, frame=1, event='Jump')
+                (folder / 'trial.json').write_text(json.dumps(trial))
+                (folder / 'event.json').write_text(json.dumps(event))
+            for flags in ([], ['--deterministic-only']):
+                output = io.StringIO()
+                with (patch('sys.argv', ['gameplay.py', *flags, *folders]),
+                      patch.object(gameplay, 'doctor'), redirect_stdout(output),
+                      patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run):
+                    self.assertEqual(gameplay.main(), 0)
+                replayed = {Path(call.args[0][4]).name for call in run.call_args_list}
+                skipped = set(gameplay.routes()) - replayed
+                expected = {'birds-with-guns', 'islander', 'omega-enforcer-x', 'pat-shooter',
+                            'pico-tennis', 'pullfrog'} if flags else set()
+                self.assertEqual(skipped, expected)
+                self.assertIn(f'{len(replayed)} matched', output.getvalue())
+                if flags:
+                    self.assertIn('6 skipped', output.getvalue())
+                    self.assertIn('birds-with-guns: skipped (unstable official video)', output.getvalue())
+
     def test_stalled_channel_is_blocked_not_a_difference(self):
         with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('capture', 1200)):
             self.assertEqual(gameplay.run('game_audio.py', Path('trial')), 'blocked')

@@ -7,6 +7,16 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def unstable_cases():
+    """Official capture disagreements across standard and supplemental routes."""
+    cases = json.loads((ROOT / 'suites/gameplay/unstable.json').read_text())
+    if not isinstance(cases, dict) or any(
+            not re.fullmatch('[a-z0-9-]+', name) or channel not in ('video', 'audio', 'both')
+            for name, channel in cases.items()):
+        raise ValueError('invalid official capture exclusions')
+    return cases
+
+
 def routes():
     name = 'suites/gameplay/inputs.json'
     manifest = ROOT / name

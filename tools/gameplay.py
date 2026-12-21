@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 
-from game_inputs import routes
+from game_inputs import routes, unstable_cases
 from official import doctor
 from pico8_capture import DEFAULT, ROOT
 
@@ -60,6 +60,8 @@ def status(video, audio, trial, *, full=None, checked_audio=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folders', nargs='+', type=Path)
+    parser.add_argument('--deterministic-only', action='store_true',
+                        help='skip games with known official video or audio disagreements')
     args = parser.parse_args()
     os.umask(0o077)
     cases = routes()
@@ -70,9 +72,16 @@ def main():
         if name not in cases or name in selected:
             raise ValueError('unknown or duplicate gameplay case')
         selected[name] = folder.resolve(), trial, event
+    excluded = unstable_cases() if args.deterministic_only else {}
+    if not cases.keys() - excluded.keys():
+        raise ValueError('no gameplay cases enabled')
     doctor(DEFAULT)
     counts = Counter()
     for name in cases:
+        if name in excluded:
+            print(f'{name}: skipped (unstable official {excluded[name]})')
+            counts['skipped'] += 1
+            continue
         if name not in selected:
             print(f'{name}: blocked (no reviewed trial)')
             counts['blocked'] += 1
@@ -94,7 +103,10 @@ def main():
         outcome = status(video, audio, trial, full=full, checked_audio=checked_audio)
         counts[outcome] += 1
         print(f'{name}: {outcome} (observable video {video}, paced audio {audio})', flush=True)
-    print('Gameplay only:', ', '.join(f'{counts[k]} {k}' for k in ('matched', 'differing', 'blocked')))
+    outcomes = ['matched', 'differing', 'blocked']
+    if args.deterministic_only:
+        outcomes.append('skipped')
+    print('Gameplay only:', ', '.join(f'{counts[k]} {k}' for k in outcomes))
     return 2 if counts['blocked'] else int(bool(counts['differing']))
 
 

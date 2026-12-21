@@ -187,6 +187,23 @@ and compact-only matches as blocked. Any measured mismatch takes precedence
 in the per-game total. Replay commands and checksums are printed per game.
 Lifecycle, storage and cross-adapter checks are separate requirements.
 
+For a repeatable regression subset, use the same folders with:
+
+```sh
+python -B tools/gameplay.py --deterministic-only "$TRIAL" "$OTHER_TRIAL"
+```
+
+This skips whole games listed in [unstable.json](unstable.json) and prints
+why each was skipped. You can omit those folders. Skipped cases are not
+matches. The default still audits all 25 standard routes, and the doctor
+still verifies every pin. Single-game tools remain available for diagnosis.
+
+Add a case ID with `video`, `audio` or `both` only when independent official
+captures disagree on the same inputs. Remove the entry to re-enable it.
+Keep repeatable SDK differences in the regression set. The list also covers
+supplemental recordings for private runners using `game_inputs.unstable_cases()`;
+the standard batch does not load those recordings.
+
 The batch reports **combined exact matches**, not the separate video and
 [audio acceptance results](../../ROADMAP.md#gameplay-acceptance). If audio
 differs or is blocked on a compact trial, the batch skips guarded video.
