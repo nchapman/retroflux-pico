@@ -119,13 +119,15 @@ impl Voice {
         };
         // Fractional levels first truncate to 8 fractional bits, then
         // to the mixer's 384 units per volume step.
-        let level = ((self.volume * 1792.0 + 0.0002) as i32 * 3 / 2) as f32 / 384.0;
+        let level = i64::from((self.volume * 1792.0 + 0.0002) as i32) * 3 / 2;
         let mixed = if self.instrument == 7 {
             sample
         } else {
             sample * 3 / 2
         };
-        let pcm = (mixed as f32 * level / 8.0).trunc() / 32768.0;
+        // Divide only after multiplication. Rounding the gain to f32
+        // first can lose one PCM unit even for an exact integer product.
+        let pcm = (i64::from(mixed) * level / (384 * 8)) as f32 / 32768.0;
         if self.music { pcm * gain } else { pcm }
     }
 

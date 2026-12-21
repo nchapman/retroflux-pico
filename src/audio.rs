@@ -20,6 +20,7 @@ pub(crate) struct Audio {
     channels: [Channel; 4],
     tracks: [Channel; 4],
     noise: Noise,
+    startup: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -28,6 +29,8 @@ struct SavedAudio {
     channels: [Channel; 4],
     tracks: Option<[Channel; 4]>,
     noise: Noise,
+    #[serde(default)]
+    startup: bool,
 }
 
 impl From<SavedAudio> for Audio {
@@ -49,6 +52,7 @@ impl From<SavedAudio> for Audio {
             channels: saved.channels,
             tracks,
             noise: saved.noise,
+            startup: saved.startup,
         }
     }
 }
@@ -162,9 +166,8 @@ fn bus([a, b, c, d]: [i32; 4]) -> i32 {
 
 impl Audio {
     pub(crate) fn desktop_start(&mut self) {
-        // The desktop player leaves both oscillators on channel 0 at
-        // this phase before the cart runs, independent of idle duration.
-        self.channels[0].start_at(26056);
+        // The first render selects the host clock, including after restore.
+        self.startup = true;
         for ch in self.channels.iter_mut().chain(&mut self.tracks) {
             ch.delay = Some(0);
         }
@@ -353,12 +356,19 @@ impl Audio {
     }
 
     pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {
+        // The asynchronous desktop driver leaves channel 0 at this phase.
+        // The paced driver (render_into directly) starts it at zero, even
+        // after idle callbacks. Buffer length alone doesn't select the phase.
+        if self.startup {
+            self.channels[0].start_at(26056);
+        }
         let mut block = [[0; 2]; 735];
         self.render_into(ram, &mut block);
         block
     }
 
     pub(crate) fn render_into(&mut self, ram: &[u8], block: &mut [[i16; 2]]) {
+        self.startup = false;
         let paused = ram[0x5f2f] == 1;
         let controls = std::array::from_fn::<_, 4, _>(|i| channel::Controls::read(ram, i));
         // Render SFX first: a voice still occupied at the end of this

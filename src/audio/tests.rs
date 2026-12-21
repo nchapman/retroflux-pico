@@ -46,6 +46,42 @@ fn desktop_sfx_starts_with_channel_zero_phase_until_used() {
 }
 
 #[test]
+fn restoring_before_the_first_render_preserves_desktop_startup() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[33, 14]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "sfx", &[0, 0]);
+    let mut restored: Audio = serde_json::from_slice(&serde_json::to_vec(&audio).unwrap()).unwrap();
+    let mut paced = [[0; 2]; 2196];
+    restored.clone().render_into(&ram, &mut paced);
+    assert_eq!(paced[1], [-231; 2]);
+    assert_eq!(restored.render(&ram)[1], [168; 2]);
+}
+
+#[test]
+fn paced_sfx_starts_at_zero_even_after_idle_callbacks() {
+    // With the paced disk driver, attacks on updates 1 and 61 matched.
+    for idle in [0, 10] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[33, 14]);
+        ram[SOUND + 67] = 0;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        let mut pcm = [[0; 2]; 2196];
+        for _ in 0..idle {
+            audio.render_into(&ram, &mut pcm);
+        }
+        audio.call(&ram, "sfx", &[0, 0]);
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 2, 5, 25, 64, 100, 734, 1464].map(|i| pcm[i][0]),
+            [-231, -423, -757, 6264, 1701, -15761, 7203, -3425]
+        );
+    }
+}
+
+#[test]
 fn desktop_music_starts_both_channel_zero_oscillators_at_zero() {
     let mut ram = square();
     ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
@@ -456,6 +492,261 @@ fn official_noise_pitch_impulses_and_tick_crossfades() {
 }
 
 #[test]
+fn desktop_noise_drop_crosses_both_low_pitch_thresholds() {
+    // Key zero advances by 194 phase units. At speed 194 the drop
+    // sweeps every integer step down to one, one per tick.
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    let start = SOUND + 8 * 68;
+    ram[start..start + 2].copy_from_slice(&[128, 0x35]);
+    ram[start + 65] = 194;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = vec![[0; 2]; 194 * 183];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [79, 78, 72, 60, 52, 51, 50, 49, 30, 2].map(|step| pcm[(194 - step) * 183 + 88][0]),
+        [660, 570, -30, 900, -1290, -90, 210, 120, 150, -1830]
+    );
+}
+
+#[test]
+fn desktop_noise_rests_retain_the_walk_before_the_release() {
+    // Two noise notes separated by two rests. The tail still consumes
+    // random draws, but must not change the next attack's initial level.
+    for (key, speed, effect, expected) in [
+        (
+            33,
+            4,
+            0,
+            [-30, -82, -123, -183, -315, -375, -405, -825, -1920, 150],
+        ),
+        (
+            36,
+            16,
+            3,
+            [44, 74, 111, 144, 301, 461, 400, 855, -1050, 3210],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+        let start = SOUND + 8 * 68;
+        ram[start..start + 2].copy_from_slice(&[128 | key, 5 | (effect << 4)]);
+        ram[start + 6..start + 8].copy_from_slice(&[128 | 12, 5 | (effect << 4)]);
+        ram[start + 65] = speed;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "music", &[0]);
+        let attack = 3 * usize::from(speed) * 183;
+        let mut pcm = vec![[0; 2]; attack + 681];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 2, 3, 4, 7, 8, 9, 32, 64, 680].map(|i| pcm[attack + i][0]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn desktop_custom_notes_transpose_before_quantizing_pitch() {
+    // Single custom note over a looping saw. The transposed key can
+    // fall outside the six-bit range of either note in sound RAM.
+    for (parent, child, volume, child_volume, expected) in [
+        (
+            5,
+            0,
+            7,
+            7,
+            [-167, -831, -9408, -8652, -6909, 4662, -1512, -2],
+        ),
+        (20, 26, 4, 3, [-40, -183, 923, -2334, 2272, 1315, -218, -30]),
+        (
+            33,
+            33,
+            5,
+            5,
+            [-79, -284, -3866, -1585, -3943, 1411, -4133, -45],
+        ),
+        (
+            62,
+            44,
+            7,
+            7,
+            [-54, 320, 3024, 6741, 8142, -6646, -10122, -56],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+        ram[SOUND..SOUND + 2].copy_from_slice(&[128 | child, 2 * child_volume]);
+        let start = SOUND + 8 * 68;
+        ram[start..start + 2].copy_from_slice(&[parent, 128 | (2 * volume)]);
+        ram[start + 65] = 8;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "music", &[0]);
+        let mut pcm = [[0; 2]; 2196];
+        audio.render_into(&ram, &mut pcm);
+        assert_eq!(
+            [1, 5, 64, 100, 183, 734, 1464, 1527].map(|i| pcm[i][0]),
+            expected,
+            "parent {parent}, child {child}"
+        );
+    }
+}
+
+#[test]
+fn desktop_custom_slide_clocks_the_parent_through_child_rests() {
+    // Switch from a looping saw to a delayed single saw while sliding
+    // the parent level. Neither child's silence should play the parent.
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    ram[SOUND..SOUND + 2].copy_from_slice(&[128 | 33, 14]);
+    ram[SOUND + 65] = 2;
+    ram[SOUND + 68 + 4..SOUND + 68 + 6].copy_from_slice(&[128 | 33, 14]);
+    ram[SOUND + 68 + 65] = 2;
+    let start = SOUND + 8 * 68;
+    ram[start..start + 4].copy_from_slice(&[33, 0x8a, 64 | 33, 0x98]);
+    ram[start + 65] = 8;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 3000];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [1465, 1527, 1528, 2197, 2260, 2443, 2563, 2626].map(|i| pcm[i][0]),
+        [-5189, -63, 0, -100, -4873, -2850, -2455, 0]
+    );
+    assert!(pcm[1528..2197].iter().all(|&x| x == [0; 2]));
+}
+
+#[test]
+fn desktop_custom_parent_slides_in_semitones_on_tick_boundaries() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    ram[SOUND..SOUND + 2].copy_from_slice(&[128 | 33, 14]);
+    ram[SOUND + 65] = 2;
+    let start = SOUND + 8 * 68;
+    ram[start..start + 4].copy_from_slice(&[33, 0x8a, 31, 0x98]);
+    ram[start + 65] = 8;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 3000];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [8, 9, 10, 11, 12, 13, 14, 15].map(|tick| pcm[tick * 183 + 64][0]),
+        [-3523, -1784, -1409, -2307, -4352, 6023, 1700, -3403]
+    );
+}
+
+#[test]
+fn filtered_child_starts_a_parent_slide_at_the_previous_pitch() {
+    let render = |target| {
+        let mut ram = square();
+        ram[SOUND + 64] = 2;
+        let start = SOUND + 8 * 68;
+        ram[start..start + 4].copy_from_slice(&[33, 0x8e, target, 0x9e]);
+        ram[start + 65] = 8;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[8 * ONE]);
+        let mut pcm = [[0; 2]; 10 * 183];
+        audio.render_into(&ram, &mut pcm);
+        pcm
+    };
+    let up = render(45);
+    let down = render(21);
+    assert!(up[8 * 183..9 * 183] == down[8 * 183..9 * 183]);
+    assert_ne!(up[9 * 183..], down[9 * 183..]);
+}
+
+#[test]
+fn desktop_silent_custom_parent_advances_the_child_cursor() {
+    // A new key restarts the child; a level change alone lets it continue
+    // through the initial saw and three rests to the square wave.
+    for (key, expected) in [
+        (33, [-89, -5668, -5758, -5758, -1101, 1053]),
+        (31, [-111, -5836, -5415, -3773, 0, 0]),
+    ] {
+        let mut ram = square();
+        ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+        ram[SOUND..SOUND + 2].copy_from_slice(&[128 | 33, 14]);
+        ram[SOUND + 8..SOUND + 10].copy_from_slice(&[192 | 33, 14]);
+        ram[SOUND + 65..SOUND + 68].copy_from_slice(&[2, 0, 5]);
+        let start = SOUND + 8 * 68;
+        ram[start..start + 4].copy_from_slice(&[key, 128, 33, 0x8a]);
+        ram[start + 65] = 8;
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "music", &[0]);
+        let mut pcm = [[0; 2]; 2196];
+        audio.render_into(&ram, &mut pcm);
+        assert!(pcm[..1465].iter().all(|&x| x == [0; 2]));
+        assert_eq!(
+            [1465, 1527, 1528, 1710, 1894, 2077].map(|i| pcm[i][0]),
+            expected
+        );
+    }
+}
+
+#[test]
+fn desktop_fractional_custom_gain_preserves_exact_integer_products() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    ram[SOUND..SOUND + 2].copy_from_slice(&[64 | 24, 13]);
+    ram[SOUND + 65] = 4;
+    let start = SOUND + 8 * 68;
+    ram[start..start + 2].copy_from_slice(&[31, 0xd6]);
+    ram[start + 65] = 32;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 3644];
+    audio.render_into(&ram, &mut pcm);
+    // The organ's sample is 3456 and the quantized gain is 400/3072.
+    assert_eq!(pcm[3643], [450; 2]);
+}
+
+#[test]
+fn desktop_one_note_loop_slides_only_on_the_first_pass() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    let start = SOUND + 8 * 68;
+    ram[start..start + 4].copy_from_slice(&[152, 10, 152, 0x18]);
+    ram[start + 65..start + 68].copy_from_slice(&[4, 1, 2]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 2196];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [4, 5, 6, 7, 8, 9, 10, 11].map(|tick| pcm[tick * 183 + 64][0]),
+        [-960, 1562, 3825, 5828, -4717, -2632, -547, 1536]
+    );
+}
+
+#[test]
+fn desktop_child_slide_reaches_target_on_its_last_tick() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[8, 65, 66, 67]);
+    ram[SOUND..SOUND + 6].copy_from_slice(&[152, 14, 156, 0x18, 156, 8]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[4, 0, 0]);
+    let start = SOUND + 8 * 68;
+    ram[start..start + 2].copy_from_slice(&[24, 0x8e]);
+    ram[start + 65] = 28;
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let mut pcm = [[0; 2]; 1600];
+    audio.render_into(&ram, &mut pcm);
+    assert_eq!(
+        [4, 5, 6, 7, 8].map(|tick| pcm[tick * 183 + 64][0]),
+        [-1344, 2917, 8413, 459, -2811]
+    );
+}
+
+#[test]
 fn custom_noise_fade_survives_a_split_after_the_first_sample() {
     let mut ram = square();
     ram[SOUND..SOUND + 2].copy_from_slice(&[24 | 64, 0x8e]);
@@ -599,6 +890,7 @@ fn legacy_shared_channels_restore_music_on_the_music_bus() {
     let mut old = serde_json::to_value(&audio).unwrap();
     old["channels"][1] = old["tracks"][1].take();
     old.as_object_mut().unwrap().remove("tracks");
+    old.as_object_mut().unwrap().remove("startup");
     let mut restored: Audio = serde_json::from_value(old).unwrap();
     restored.call(&ram, "music", &[-ONE]);
     audio.call(&ram, "music", &[-ONE]);

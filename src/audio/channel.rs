@@ -72,34 +72,56 @@ fn hz(key: u8) -> f32 {
     HZ[usize::from(key)]
 }
 
-fn pitch(key: u8, plain: bool) -> f32 {
-    if plain {
-        console_pitch(f32::from(key))
-    } else {
-        hz(key)
-    }
-}
-
 // Single-note saw sweeps and slides place interpolation *before* the
 // phase-step truncation and octave shift. The final entry bridges B to C.
 fn console_pitch(note: f32) -> f32 {
     const OCTAVE: [u16; 13] = [
         523, 554, 587, 622, 659, 698, 740, 784, 831, 880, 932, 984, 1046,
     ];
-    let key = note as usize;
-    let i = key % 12;
-    let hz = blend(f32::from(OCTAVE[i]), f32::from(OCTAVE[i + 1]), note.fract());
+    // Custom instruments add the parent key relative to C-2 before
+    // truncation, extending the note range down by two octaves.
+    let key = note.floor() as i32;
+    let i = key.rem_euclid(12) as usize;
+    let hz = blend(
+        f32::from(OCTAVE[i]),
+        f32::from(OCTAVE[i + 1]),
+        note - key as f32,
+    );
     let step = (f64::from(hz) * 65536.0 / RATE) as u32;
-    let delta = (step << (key / 12)) >> 3;
+    let delta = (step << ((key + 24) / 12)) >> 5;
     delta as f32 * (RATE as f32 / 65536.0)
 }
 
+// A custom note transposes its child's semitones before pitch lookup.
+// Vibrato and drop multiply the resulting frequency instead.
+struct ParentPitch {
+    transpose: f32,
+    bend: f32,
+    hz_ratio: f32,
+}
+
 struct Playback {
-    pitch: f32,
-    child: bool,
+    parent: Option<ParentPitch>,
     length: f64,
     music: bool,
     release: bool,
+}
+
+impl Playback {
+    fn plain_pitch(&self, note: f32) -> f32 {
+        match &self.parent {
+            Some(parent) => console_pitch(note + parent.transpose) * parent.bend,
+            None => console_pitch(note),
+        }
+    }
+
+    fn pitch(&self, key: u8, plain: bool) -> f32 {
+        if plain {
+            self.plain_pitch(f32::from(key))
+        } else {
+            hz(key) * self.parent.as_ref().map_or(1.0, |parent| parent.hz_ratio)
+        }
+    }
 }
 
 impl Cursor {
@@ -111,39 +133,54 @@ impl Cursor {
         play: &Playback,
         pos: f64,
         rate: f64,
-    ) {
+    ) -> f32 {
         let speed = sound.speed().max(1);
         let n = pos as usize;
         let lo = sound.0[n * 2];
         let hi = sound.0[n * 2 + 1];
         let key = lo & 63;
+        let mut semitone = f32::from(key);
         let volume = f32::from(hi >> 1 & 7) / 7.0;
         let effect = hi >> 4 & 7;
         // Header bit 0 is inaudible on all eight unfiltered instruments.
         let filters = sound.0[64] & !1;
-        let slide_out = effect == 1 && self.prev_volume > 0.0 && hi & 128 == 0 && filters == 0;
-        if volume > 0.0 || slide_out {
+        let slide_out = effect == 1 && self.prev_volume > 0.0 && filters == 0;
+        if volume > 0.0 || slide_out || hi & 128 != 0 {
             voice.key = key;
             voice.volume = volume;
             voice.instrument = lo >> 6 | (hi & 1) << 2;
             voice.custom = hi & 128 != 0;
             voice.filters = filters;
             voice.music = play.music;
-            voice.console_noise =
-                voice.instrument == 6 && !voice.custom && voice.filters == 0 && !play.child;
+            voice.console_noise = voice.instrument == 6
+                && !voice.custom
+                && voice.filters == 0
+                && play.parent.is_none();
             let plain = voice.plain();
-            voice.frequency = pitch(key, plain) * play.pitch;
+            voice.frequency = play.pitch(key, plain);
             let ticks = (pos * f64::from(speed) + 1e-7) as usize;
-            let t = if plain {
+            let discrete = plain || (voice.custom && filters == 0);
+            let t = if discrete {
                 (ticks % usize::from(speed)) as f32 / f32::from(speed)
             } else {
                 pos.fract() as f32
             };
             match effect {
-                1 if plain => {
+                1 if discrete => {
                     // Interpolate semitones first, then adjacent table entries.
-                    let note = blend(f32::from(self.prev_key & 63), f32::from(key), t);
-                    voice.frequency = console_pitch(note) * play.pitch;
+                    // On child slides the last tick already uses the target
+                    // note, unlike slides on the outer cursor.
+                    let t = if play.parent.is_some()
+                        && (ticks + 1).is_multiple_of(usize::from(speed))
+                    {
+                        1.0
+                    } else {
+                        t
+                    };
+                    semitone = blend(f32::from(self.prev_key & 63), semitone, t);
+                    if plain {
+                        voice.frequency = play.plain_pitch(semitone);
+                    }
                     voice.volume = blend(self.prev_volume, volume, t);
                 }
                 1 => {
@@ -152,7 +189,7 @@ impl Cursor {
                         voice.volume = blend(self.prev_volume, volume, t);
                     }
                 }
-                2 if plain => {
+                2 if discrete => {
                     let depth = [0, 1, 2, 1, 0, -1, -2, -1][ticks / 2 % 8];
                     voice.frequency *= 1.0 + depth as f32 / 128.0;
                 }
@@ -166,16 +203,21 @@ impl Cursor {
                 5 => voice.volume *= 1.0 - t,
                 fx @ (6 | 7) => {
                     let multiplier = (if speed <= 8 { 8 } else { 4 }) >> (fx - 6);
-                    let sub = if plain {
+                    let sub = if discrete {
                         (ticks / (16 / multiplier)) & 3
                     } else {
                         (f64::from(multiplier as u8) * 7.5 * pos / rate) as usize & 3
                     };
-                    voice.frequency = pitch(sound.0[((n & !3) + sub) * 2] & 63, plain);
+                    let key = sound.0[((n & !3) + sub) * 2] & 63;
+                    if voice.custom {
+                        semitone = f32::from(key);
+                    } else {
+                        voice.frequency = play.pitch(key, plain);
+                    }
                 }
                 _ => {}
             }
-            if control.octave_down {
+            if control.octave_down && !voice.custom {
                 voice.frequency *= 0.5;
             }
             if voice.console_noise {
@@ -186,20 +228,28 @@ impl Cursor {
             }
             if plain && voice.volume == 0.0 {
                 *voice = voice.silent();
-            } else {
+            } else if !voice.custom {
                 voice.advance(control.dt);
             }
         }
-        if n != self.position as usize {
+        // A single-note loop still crosses a note boundary when it wraps.
+        if n != self.position as usize || self.position < pos {
             self.prev_key = key;
             self.prev_volume = volume;
         }
+        semitone
     }
 
     #[inline(always)]
-    fn advance(&mut self, ram: &[u8], voice: &mut Voice, control: &Controls, play: Playback) {
+    fn advance(
+        &mut self,
+        ram: &[u8],
+        voice: &mut Voice,
+        control: &Controls,
+        play: Playback,
+    ) -> f32 {
         let Some(id) = self.id else {
-            return;
+            return 0.0;
         };
         let sound = Sound::read(ram, id);
         let speed = sound.speed().max(1);
@@ -228,9 +278,11 @@ impl Cursor {
         if !play.release {
             self.position = sound.wrap(self.position);
         }
-        if pos < 32.0 {
-            self.note(&sound, voice, control, &play, pos, rate);
-        }
+        let semitone = if pos < 32.0 {
+            self.note(&sound, voice, control, &play, pos, rate)
+        } else {
+            0.0
+        };
         // Length counts elapsed notes, not the absolute position after
         // an offset or wrap. Music does not trim trailing silent notes.
         let mut end = if play.length > 0.0 { play.length } else { 32.0 };
@@ -247,6 +299,7 @@ impl Cursor {
         if bounded && self.elapsed >= end {
             self.id = None;
         }
+        semitone
     }
 }
 
@@ -317,21 +370,17 @@ impl Channel {
         }
         let before = self.main.position;
         let play = Playback {
-            pitch: 1.0,
-            child: false,
+            parent: None,
             length: self.length,
             music: self.music,
             release: self.release,
         };
-        self.main.advance(ram, voice, control, play);
+        let semitone = self.main.advance(ram, voice, control, play);
         let note = (voice.instrument, voice.key);
         let changed = self.previous != note;
         self.previous = note;
-        if voice.volume <= 0.0 {
-            return false;
-        }
         if !voice.custom {
-            return true;
+            return voice.volume > 0.0;
         }
         let after = self.main.position;
         if changed
@@ -342,19 +391,37 @@ impl Channel {
             self.custom.position = 0.0;
             self.custom.elapsed = 0.0;
         }
-        // Custom instruments use a second cursor, never recurse. Replace
-        // the parent oscillator's phase advance with the child's.
-        voice.phase = self.voice.phase;
+        // Only the child owns an oscillator. A rest or exhausted child
+        // must not leak the outer instrument number as a waveform.
         let gain = voice.volume;
+        let bend = voice.frequency / hz(voice.key);
+        // Filtered children use a frequency ratio, but must follow the same
+        // moving parent key as unfiltered children during slides and arpeggios.
+        let parent_hz = if semitone == f32::from(voice.key) {
+            voice.frequency
+        } else {
+            let low = semitone.floor() as u8;
+            blend(hz(low), hz(semitone.ceil() as u8), semitone.fract()) * bend
+        };
         let child = Playback {
-            pitch: voice.frequency / hz(24),
-            child: true,
+            parent: Some(ParentPitch {
+                transpose: semitone - 24.0,
+                bend,
+                hz_ratio: parent_hz / hz(24),
+            }),
             length: 0.0,
             music: false,
             release: false,
         };
+        *voice = voice.silent();
         self.custom.advance(ram, voice, control, child);
+        if gain == 0.0 {
+            // Muting the parent clocks the child cursor but not its oscillator.
+            *voice = self.voice.silent();
+            return false;
+        }
         voice.volume *= gain;
+        voice.music = self.music;
         // A silent child can still clock the noise generator.
         true
     }
@@ -404,8 +471,7 @@ impl Channel {
                 &mut following,
                 control,
                 Playback {
-                    pitch: 1.0,
-                    child: false,
+                    parent: None,
                     length: self.length,
                     music: self.music,
                     release: self.release,

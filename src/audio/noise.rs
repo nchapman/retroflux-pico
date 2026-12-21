@@ -34,8 +34,16 @@ impl Walk {
         let step = u32::from(voice.delta());
         let volume = (voice.volume * 7.0) as i32;
         self.level = self.level.clamp(-6143, 6143);
-        if !self.hold {
-            self.level += stream.centered((step + 140) * 4);
+        // A key-zero drop at speed 194 sweeps one phase unit per tick.
+        // Below 79 the walk narrows by 30 per step. Below 50 only the
+        // phase-triggered impulses consume random draws.
+        if !self.hold && step >= 50 {
+            let radius = if step < 79 {
+                (step - 50) * 30 + 6
+            } else {
+                (step + 140) * 4
+            };
+            self.level += stream.centered(radius);
         }
         self.hold = !self.hold;
         // Rare extra draws on either half of the pair. Grouping exceptions
@@ -87,8 +95,10 @@ impl Buffer {
     }
 
     pub fn boundary(&mut self, stream: &mut Stream, old: &Voice, next: &Voice) {
+        // The outgoing copy consumes stream draws, but a later attack
+        // resumes the main walk's level, not the end of the release.
+        let mut tail = self.walk;
         if next.console_noise {
-            let mut tail = self.walk;
             self.fill(stream, next);
             for (t, pcm) in (0..64).zip(&mut self.samples) {
                 let outgoing = tail.sample(stream, old);
@@ -97,7 +107,7 @@ impl Buffer {
         } else {
             // Keep the raw release for the channel's normal crossfade.
             self.samples
-                .extend((0..64).map(|_| self.walk.sample(stream, old)));
+                .extend((0..64).map(|_| tail.sample(stream, old)));
         }
     }
 
