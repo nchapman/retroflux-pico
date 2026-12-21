@@ -106,11 +106,16 @@ def compare(label, reference, other, phase='aligned'):
     return first is None
 
 
-def full_reference(first, second, steps):
+def full_samples(first, second, steps):
     expected = steps * 735 // (2 * BUFFER) * BUFFER
     a, b = samples_from(first), samples_from(second)
     if not expected or len(a) != expected or len(b) != expected:
         raise ValueError(f'expected {expected} paced samples; got {len(a)} and {len(b)}')
+    return a, b
+
+
+def full_reference(first, second, steps):
+    a, b = full_samples(first, second, steps)
     if not compare('official A vs B', a, b, 'raw'):
         raise ValueError('unstable official PCM; SDK comparison is inconclusive')
     return a
@@ -131,6 +136,22 @@ def full_match(reference, raw):
     return matched
 
 
+def review_match(first, second, steps, raw, *, save_root=None):
+    """Print diagnostic cues, then apply the unchanged raw comparison gates."""
+    import audio_review
+    a, b = full_samples(first, second, steps)
+    if len(raw) == len(first):
+        try:
+            audio_review.report(a, b, samples_from(raw))
+            if save_root is not None:
+                print('Private WAVs:', audio_review.save_wavs(save_root, first, second, raw))
+        except (ValueError, ArithmeticError, MemoryError, OSError, wave.Error) as error:
+            print(f'Listening diagnostic or WAV output unavailable: {error}')
+    else:
+        print('Listening diagnostic unavailable: PCM length differs')
+    return full_match(full_reference(first, second, steps), raw)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', default='pico-frogger')
@@ -140,9 +161,17 @@ def main():
     window = parser.add_mutually_exclusive_group()
     window.add_argument('--steps', type=int, help='60 Hz input steps from boot (default 300)')
     window.add_argument('--full', action='store_true', help='all recording steps and raw paced PCM')
+    parser.add_argument('--perceptual', action='store_true',
+                        help='add listening cues to --full, retaining exact exit status')
+    parser.add_argument('--save-wavs', action='store_true',
+                        help='retain the three private --perceptual tracks for listening')
     parser.add_argument('--binary', type=Path, default=pico.DEFAULT, help='trusted PICO-8 executable')
     parser.add_argument('--unpaced', action='store_true', help='use the original asynchronous dummy device')
     args = parser.parse_args()
+    if args.save_wavs and not args.perceptual:
+        parser.error('--save-wavs requires --perceptual')
+    if args.perceptual and not args.full:
+        parser.error('--perceptual requires --full')
     if args.full and args.unpaced:
         parser.error('--full requires paced audio')
     if not args.full and args.steps is None:
@@ -186,7 +215,9 @@ def main():
     if args.full:
         if args.steps % stride:
             raise ValueError('partial final callback')
-        a = full_reference(first, second, args.steps)
+        # Listening review needs SDK audio even when the official takes disagree.
+        if not args.perceptual:
+            a = full_reference(first, second, args.steps)
     else:
         a = aligned('official A', first)
         b = aligned('official B', second)
@@ -201,6 +232,10 @@ def main():
     if stride == 2:
         masks = b''.join(bytes([mask, mask]) for mask in masks[::2])
     raw = subprocess.check_output(command, input=masks, cwd=pico.ROOT, timeout=600)
+    if args.perceptual:
+        matched = review_match(first, second, args.steps, raw,
+                               save_root=root if args.save_wavs else None)
+        return 0 if matched else 1
     if args.full:
         return 0 if full_match(a, raw) else 1
     return 0 if compare('official A vs SDK', a, aligned('SDK', raw)) else 1

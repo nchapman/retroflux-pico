@@ -70,6 +70,47 @@ through the last observed frame. A saved 30 Hz trial observes only the end of
 each input pair. The offline comparison reports raw GIF differences, including
 any artifacts of the recorder itself.
 
+### Find moments to listen to
+
+For a reviewed route, use the same private setup as `--full`. Add
+`--checked-compact` for a compact trial. Omit `--save-wavs` to keep only
+console output.
+
+```sh
+python -B tools/game_audio.py --trial "$TRIAL" --case "$CASE" --full --perceptual --save-wavs
+```
+
+This adds a listening guide, **not another pass criterion**. Exit status is
+still 0 for exact raw PCM, 1 for an SDK difference and 2 for unstable or
+unavailable evidence. Unlike the default run, it also renders SDK audio when
+two complete official takes differ. `--save-wavs` writes `official-a.wav`,
+`official-b.wav` and `sdk.wav` to a new private directory under
+`.retroflux/captures/`. Keep them private and delete them after review.
+
+- Compare **A:B** (official variation) with **A:SDK** and **B:SDK**. Larger
+  distances mean larger spectral or level changes, not worse quality by a
+  known percentage. Listen at the same playback level without normalizing.
+  Start with changes that stand out against both references. Also check the
+  labeled event and first raw difference per the [review policy](../../ROADMAP.md#gameplay-acceptance).
+- Each distance is `100 × ‖X − Y‖₂ / √(‖X‖₂² + ‖Y‖₂²)` over the two tracks'
+  Mel-band magnitudes (zero for two silent tracks). We use 1,024-sample Hann
+  windows every 256 samples at 22,050 Hz, zero-padded at the ends, and 48
+  triangular bands. This ignores phase, so even zero distance need not mean
+  identical PCM. Nothing is time-shifted or trimmed.
+- `listen` ranks up to three non-overlapping groups of roughly 250 ms per
+  pair. Groups more than 40 dB below the pair's peak frame energy are omitted
+  from ranking only. At the largest absolute change in each group, compare
+  RMS levels and dominant bands. A band is not a pitch estimate.
+- Check full-scale samples for possible clipping and one-sided silence for
+  possible dropouts. `left` and `right` mean the first and second takes in
+  the pair, not stereo channels. Early/late lag estimates compare attacks
+  in each half within ±116 ms; positive means the second take is later.
+  `?` means short, weak or ambiguous evidence. A changing lag suggests
+  checking for drift. These cues can miss quiet effects or flag intentional
+  silence; they do not replace listening.
+
+### Verify host steps
+
 For every noncompact trial the batch uses
 `python -B tools/game_video.py --trial "$TRIAL" --host-steps`. At 60 Hz this
 captures two independent sequences of official screenshots. At 30 Hz the
