@@ -47,7 +47,10 @@ impl Op {
             | Op::LocalIndex
             | Op::Index(_) => 2,
             Op::Call(_) | Op::LocalKey(_) | Op::FieldOperand(..) | Op::IterNext(..) => 3,
-            Op::Closure(_) | Op::IterCall => 4,
+            Op::Closure(_) => 4,
+            // The loop back edge already charges the two cycles measured
+            // per pairs/all entry. IterCall only selects the dispatch path.
+            Op::IterCall => 0,
             _ => 1,
         }
     }

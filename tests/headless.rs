@@ -499,6 +499,38 @@ fn explicit_flip_moves_the_overrun_check_to_the_first_flip() {
 }
 
 #[test]
+fn table_traversal_charges_one_loop_step_per_entry() {
+    for iterator in ["k,v in pairs(t)", "v in all(t)"] {
+        // Official stat(1) after 56 clears and six or fourteen traversals:
+        // pairs: 0.9129 / 1.0313; all: 0.9123 / 1.0299.
+        for (passes, skips) in [(6, false), (14, true)] {
+            let source = format!(
+                r#"
+            t={{}} for i=1,1024 do t[i]=i end
+            n=0
+            function _update60() n+=1 end
+            function _draw()
+                if n==2 then
+                    for i=1,56 do cls() end
+                    for j=1,{passes} do for {iterator} do end end
+                end
+                cls(n)
+            end"#
+            );
+            let mut host = load(source.as_bytes());
+            host.run_frames(3).unwrap();
+            let previous = host.video.last_frame().unwrap().data[..2].to_vec();
+            host.run_frames(1).unwrap();
+            assert_eq!(
+                previous == host.video.last_frame().unwrap().data[..2],
+                skips,
+                "{iterator}: {passes} passes"
+            );
+        }
+    }
+}
+
+#[test]
 fn print_work_depends_on_glyph_scale_and_visibility() {
     // Official -x stat(1): ~0.40 ordinary, ~1.16 scaled, ~0.17 offscreen.
     for (prefix, x, skips) in [("", 0, false), ("\\^p", 0, true), ("\\^p", -64, false)] {
