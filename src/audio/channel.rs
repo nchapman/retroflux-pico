@@ -125,17 +125,23 @@ impl Cursor {
         let key = lo & 63;
         let volume = f32::from(hi >> 1 & 7) / 7.0;
         let effect = hi >> 4 & 7;
+        // Header bit 0 is inaudible on all eight unfiltered instruments.
+        let filters = if cfg!(feature = "pico8-027") {
+            sound.0[64] & !1
+        } else {
+            sound.0[64]
+        };
         let slide_out = cfg!(feature = "pico8-027")
             && effect == 1
             && self.prev_volume > 0.0
             && hi & 128 == 0
-            && sound.0[64] == 0;
+            && filters == 0;
         if volume > 0.0 || slide_out {
             voice.key = key;
             voice.volume = volume;
             voice.instrument = lo >> 6 | (hi & 1) << 2;
             voice.custom = hi & 128 != 0;
-            voice.filters = sound.0[64];
+            voice.filters = filters;
             voice.music = play.music;
             #[cfg(feature = "pico8-027")]
             {
@@ -280,6 +286,9 @@ pub(super) struct Channel {
     #[cfg(feature = "pico8-027")]
     #[serde(default)]
     noise_buffer: super::noise::Buffer,
+    #[cfg(feature = "pico8-027")]
+    #[serde(default)]
+    pub idle_phase: Option<u16>,
 }
 
 impl Channel {
@@ -312,6 +321,13 @@ impl Channel {
 
     #[inline]
     fn play(&mut self, ram: &[u8], control: &Controls, voice: &mut Voice) -> bool {
+        #[cfg(feature = "pico8-027")]
+        if self.main.id.is_some()
+            && let Some(phase) = self.idle_phase.take()
+            && !self.music
+        {
+            voice.start_at(phase);
+        }
         let before = self.main.position;
         let play = Playback {
             pitch: 1.0,
@@ -451,6 +467,12 @@ impl Channel {
                 self.fade -= 1.0 / 64.0;
             }
             self.tail.advance(control.dt);
+            #[cfg(feature = "pico8-027")]
+            if plain && self.fade == 0.0 && self.main.id.is_none() && !self.tail.music {
+                // A completed SFX leaves the oscillator at the end of
+                // its release. A rest inside an active SFX does not.
+                self.idle_phase = Some((self.tail.phase * 65536.0) as u16);
+            }
             let outgoing = if self.tail.console_noise() {
                 #[cfg(feature = "pico8-027")]
                 {

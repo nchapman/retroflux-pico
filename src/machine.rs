@@ -89,6 +89,8 @@ impl Machine {
         if state.frames == 0 {
             // The BIOS tick calls update_buttons once before installing the cart.
             state.input.wait_for_release = buttons & 0x30 != 0;
+            #[cfg(feature = "pico8-027")]
+            state.audio.desktop_start();
             state.frames = 1;
             #[cfg(feature = "profile")]
             crate::profile::step(false);

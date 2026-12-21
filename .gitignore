@@ -30,6 +30,7 @@ mise.local.toml
 !/examples/audio-probe.p8
 !/examples/audio-sequence.p8
 !/examples/audio-levels.p8
+!/examples/audio-startup.p8
 *.png
 *.p8.rom
 *.p8l

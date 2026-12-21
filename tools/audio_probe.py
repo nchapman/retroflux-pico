@@ -20,6 +20,7 @@ CASES = {
     'music': [f'pattern{i//4}.{i%4}' for i in range(8)],
     'mix': [f'duet{i}' for i in range(8)],
     'levels': 'solo pair12 pair13 pair23 trio low1 low3 square3'.split(),
+    'startup': INSTRUMENTS[-1:] + INSTRUMENTS[:-1],
 }
 SPAN = 4 * 8 * 183  # four notes at speed 8, including a rest
 LENGTH = len(INSTRUMENTS) * SPAN
@@ -115,7 +116,7 @@ def main():
     args = parser.parse_args()
     mode = list(CASES).index(args.case)
     cart = CART if not mode else CART.with_name(
-        'audio-levels.p8' if args.case == 'levels' else 'audio-sequence.p8')
+        f'audio-{args.case}.p8' if args.case in ('levels', 'startup') else 'audio-sequence.p8')
     setup = f'mode={mode}\n'.encode() if mode else b''
     code = cart.read_bytes().replace(b'__lua__\n', b'__lua__\nrecording=true\n' + setup, 1)
     dest = args.reference or capture(args.binary, code)

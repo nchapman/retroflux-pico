@@ -133,6 +133,13 @@ fn mix(channels: [i32; 4]) -> i16 {
 }
 
 impl Audio {
+    #[cfg(feature = "pico8-027")]
+    pub(crate) fn desktop_start(&mut self) {
+        // The desktop player leaves both oscillators on channel 0 at
+        // this phase before the cart runs, independent of idle duration.
+        self.channels[0].idle_phase = Some(26056);
+    }
+
     pub(crate) fn call(&mut self, ram: &[u8], name: &str, args: &[i32]) -> Option<Vec<i32>> {
         let arg = |i: usize, fallback| args.get(i).map_or(fallback, |x| x >> 16);
         let id = arg(0, 0);
@@ -275,6 +282,14 @@ impl Audio {
 
     fn advance_music(&mut self, ram: &[u8], dt: f64) {
         let m = &mut self.music;
+        if cfg!(feature = "pico8-027") && m.slope == f32::MIN {
+            // music(-1) stops sequencing but the outgoing voices still
+            // release at their last gain, unlike a timed fade to silence.
+            let gain = m.gain;
+            self.start_pattern(ram, -1);
+            self.music.gain = gain;
+            return;
+        }
         let step = TICKS_PER_SECOND * dt;
         let before = m.tick;
         m.tick += step;

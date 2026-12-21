@@ -80,6 +80,7 @@ python -B tools/audio_probe.py --case effects
 python -B tools/audio_probe.py --case music
 python -B tools/audio_probe.py --case mix
 python -B tools/audio_probe.py --case levels
+python -B tools/audio_probe.py --case startup
 ```
 
 The first live run opens a small desktop player window for up to 12 seconds.
@@ -116,6 +117,24 @@ part beyond ±24,576 by 5:1 for each channel pair (0+1 and 2+3), then by 25:1
 for their sum. Integer division truncates toward zero at both stages.
 These probes do not establish startup latency, custom instruments or filters.
 Default FAKE-08 acceptance still compares unaligned output.
+
+#### Desktop startup and release
+
+The [startup probe](../examples/audio-startup.p8) starts on the first free
+channel with phaser, then plays the other seven instruments. It matched
+all 46,848 samples after alignment. Triangle sweeps on channel 0 at keys
+0, 33 and 63 place the initial phase at 26,056/65,536 turns. A phaser
+recording places its second oscillator there too. Delaying the first SFX
+from update 2 to update 60 did not change the aligned attack. Music on
+channel 0 instead started at zero. A second SFX after an idle gap started
+where the first voice's 64-sample release ended, unlike a rest within an SFX.
+
+Setting only the low bit of the SFX header's first byte left the entire
+channel-1 instrument recording unchanged. Treating that bit as a filter
+had sent otherwise plain voices through the fallback synthesizer. Separate
+square-wave probes showed that `music(-1)` without a fade still plays the
+normal release envelope. These observations do not establish when host
+commands reach the mixer.
 
 #### Noise observations
 
@@ -164,8 +183,10 @@ in the SDK. It prints each onset, the recording checksum and first difference.
 The temporary game copies and WAVs are deleted. Use only with trusted carts.
 
 Official repeats have sometimes diverged during gameplay. Treat such runs
-as inconclusive, not as a candidate pass or a new acceptance baseline. Even
-on a self-matching pair the SDK differed at aligned sample zero. The compact
+as inconclusive, not as a candidate pass or a new acceptance baseline. With the low
+header bit ignored, the SDK matched the opening 10,248 samples in a run
+where the two official recordings diverged at that same index (56 audio
+ticks). The first music change remains timing-sensitive. The compact
 wrapper's input and timing limitations also apply here.
 
 ## Standard gameplay diagnostic (0.2.7)

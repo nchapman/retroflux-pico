@@ -30,6 +30,88 @@ fn checkpoints(ram: &[u8]) -> [i16; 8] {
 
 #[cfg(feature = "pico8-027")]
 #[test]
+fn desktop_sfx_starts_with_channel_zero_phase_until_used() {
+    for (channel, wave, key, expected) in [
+        (0, 0, 33, [168, 377, -3683, -4352, 4906, 10440, -12523]),
+        (0, 0, 0, [151, 309, 5583, 5884, 10513, 3446, 11396]),
+        (0, 0, 63, [241, 255, -821, 2101, 8623, -2559, 3252]),
+        (0, 7, 33, [168, 377, -3647, -4314, 5137, 10076, -12273]),
+        (1, 0, 33, [-231, -423, 6264, 6065, 1701, -15206, 5916]),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 2].copy_from_slice(&[key | (wave << 6), 14 | (wave >> 2)]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        for _ in 0..4 {
+            audio.render(&ram);
+        }
+        audio.call(&ram, "sfx", &[0, channel * ONE]);
+        let pcm = audio.render(&ram);
+        assert_eq!([0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i][0]), expected);
+    }
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn desktop_music_starts_both_channel_zero_oscillators_at_zero() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
+    ram[SOUND..SOUND + 2].copy_from_slice(&[33 | 192, 15]);
+    let mut audio = Audio::default();
+    audio.desktop_start();
+    audio.call(&ram, "music", &[0]);
+    let pcm = audio.render(&ram);
+    assert_eq!(
+        [0, 1, 24, 25, 63, 100, 734].map(|i| pcm[i][0]),
+        [-231, -423, 6228, 6104, 1470, -15456, 8569]
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_completed_sfx_retains_phase_through_idle() {
+    let mut ram = square();
+    ram[SOUND..SOUND + 2].copy_from_slice(&[33, 14]);
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 0, 0]);
+    let mut audio = Audio::default();
+    audio.call(&ram, "sfx", &[0, ONE]);
+    audio.render(&ram);
+    audio.render(&ram);
+    audio.call(&ram, "sfx", &[0, ONE]);
+    let pcm = audio.render(&ram);
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5, 6].map(|i| pcm[i][0]),
+        [-197, -435, -713, -984, -1130, -1235, -1301]
+    );
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn official_low_header_bit_preserves_unfiltered_instruments() {
+    // Two otherwise identical instrument-probe recordings matched in full.
+    let render = |header| {
+        let mut ram = square();
+        ram[SOUND + 64] = header;
+        ram[SOUND + 67] = 0;
+        for i in 0..32 {
+            let wave = (i / 4) as u8;
+            ram[SOUND + i * 2] = 33 | (wave << 6);
+            ram[SOUND + i * 2 + 1] = (wave >> 2) | if i % 4 == 3 { 0 } else { 14 };
+        }
+        let mut audio = Audio::default();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        (0..64)
+            .flat_map(|_| audio.render(&ram))
+            .take(46848)
+            .collect::<Vec<_>>()
+    };
+    let plain = render(0);
+    let flagged = render(1);
+    assert_eq!(plain.iter().zip(flagged).position(|(&a, b)| a != b), None);
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
 fn official_plain_notes_match_attack_pitch_and_release() {
     // Fresh channel, key 33, speed 8, three notes then a rest. Samples
     // relative to the first nonzero sample of a 0.2.7 audio_rec WAV.
@@ -411,6 +493,24 @@ fn pause_release_half_rate_and_length_use_live_ram() {
     ram[0x5f40] = 0;
     a.render(&ram);
     assert_eq!(stat(&mut a, &ram, 20), -1);
+}
+
+#[cfg(feature = "pico8-027")]
+#[test]
+fn immediate_music_stop_releases_the_square_voice() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 194, 67]);
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0]);
+    audio.render(&ram);
+    audio.call(&ram, "music", &[-ONE]);
+    let pcm = audio.render(&ram);
+    // Compare the release envelope independent of square-wave polarity.
+    assert_eq!(
+        [0, 1, 15, 31, 47, 61, 62, 63, 64].map(|i| pcm[i][0].abs()),
+        [7936, 7810, 6046, 4031, 2015, 251, 125, 0, 0]
+    );
+    assert_eq!(stat(&mut audio, &ram, 24), -1);
 }
 
 #[test]
