@@ -319,6 +319,15 @@ impl Audio {
         }
     }
 
+    // Advance before guest commands: a fade started on the step that earns
+    // a callback has not elapsed yet. A 10 ms fade one step earlier is full.
+    pub(crate) fn advance_fade_in(&mut self, ram: &[u8]) {
+        let m = &mut self.music;
+        if m.pattern >= 0 && m.slope > 0.0 && ram[0x5f2f] != 1 {
+            m.gain = (m.gain + m.slope / 60.0).min(1.0);
+        }
+    }
+
     fn advance_music(&mut self, ram: &[u8], dt: f64) {
         let m = &mut self.music;
         if m.slope == f32::MIN {
@@ -332,7 +341,9 @@ impl Audio {
         if (m.tick - m.tick.round()).abs() < 1e-8 {
             m.tick = m.tick.round();
         }
-        m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).clamp(0.0, 1.0);
+        if m.slope < 0.0 {
+            m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).max(0.0);
+        }
         if m.slope < 0.0 && m.gain == 0.0 {
             self.start_pattern(ram, -1);
             return;

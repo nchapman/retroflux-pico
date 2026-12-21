@@ -512,8 +512,9 @@ impl Channel {
         control: &Controls,
         noise: &mut Noise,
         voice: &Voice,
-        gain: f32,
+        music: &Music,
     ) -> f32 {
+        let gain = music.gain;
         if !self.voice.console_noise {
             let phase = ((voice.phase * 65536.0) as u16).wrapping_sub(voice.delta());
             self.noise_buffer.start(&mut noise.1, voice, phase);
@@ -528,7 +529,8 @@ impl Channel {
                 });
                 return 0.0;
             }
-            let following = self.preview_tick(ram, control, voice);
+            let mut following = self.preview_tick(ram, control, voice);
+            following.latch_noise_fade(music);
             self.noise_buffer
                 .boundary(&mut noise.1, voice, &following, self.main.id.is_none());
         }
@@ -544,7 +546,8 @@ impl Channel {
         paused: bool,
     ) -> i32 {
         if let Some(pending) = self.pending_noise.take() {
-            let following = self.preview_tick(ram, control, &self.voice);
+            let mut following = self.preview_tick(ram, control, &self.voice);
+            following.latch_noise_fade(music);
             self.noise_buffer.boundary(
                 &mut noise.1,
                 &self.voice,
@@ -567,9 +570,15 @@ impl Channel {
             if self.main.id.is_none() {
                 self.resume(ram, music.tick);
             }
-            if self.play(ram, control, &mut next) {
+            let playing = self.play(ram, control, &mut next);
+            if playing && next.music && music.slope > 0.0 && music.gain == 0.0 {
+                // The note cursor advances during a silent fade-in callback,
+                // but its oscillator hasn't attacked yet.
+                next = self.voice.silent();
+            } else if playing {
+                next.latch_noise_fade(music);
                 signal = if next.console_noise {
-                    self.noise_sample(ram, control, noise, &next, music.gain)
+                    self.noise_sample(ram, control, noise, &next, music)
                 } else {
                     next.output(noise, music.gain)
                 };

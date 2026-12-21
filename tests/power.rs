@@ -5,6 +5,74 @@ use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
 #[test]
+fn music_fade_in_scales_noise_before_crossfading_ticks() {
+    let png = support::cart(
+        b"
+        poke(0x3100,0,65,66,67)
+        poke(0x3200,143,3)
+        poke(0x3241,100)
+        music(0,5000)
+        function _update60() end
+        function _draw() end",
+    );
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&png), &[("pico_audio_clock", "paced")])
+            .unwrap();
+    host.run_frames(1 + 12).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!(
+        [
+            1, 10, 11, 18, 64, 183, 184, 185, 2195, 2196, 2197, 2259, 2260
+        ]
+        .map(|i| samples[i].left),
+        [0, 0, 1, 5, 21, 13, 9, 9, -12, -18, -18, 35, 30]
+    );
+}
+
+#[test]
+fn music_fade_in_counts_steps_before_the_desktop_callback() {
+    for (start, speed) in [(5, 200), (6, 200), (6, 2)] {
+        let png = support::cart(
+            format!(
+                "
+            poke(0x3100,0,65,66,67)
+            poke(0x3200,225,14)
+            poke(0x3241,{speed})
+            n=0
+            function _update60()
+                n+=1
+                if n=={start} then music(0,10) end
+            end
+            function _draw() end"
+            )
+            .as_bytes(),
+        );
+        let mut host = TestHost::<Core>::load_with_options(
+            Content::Bytes(&png),
+            &[("pico_audio_clock", "paced")],
+        )
+        .unwrap();
+        host.run_frames(1 + 12).unwrap();
+        let samples = host.audio.samples();
+        assert_eq!(samples.len(), 4392);
+        if speed == 2 {
+            // The short note ended while the fade was still silent.
+            assert!(samples.iter().all(|sample| sample.left == 0));
+            continue;
+        }
+        let first = (start - 5) * 2196;
+        assert_eq!(
+            samples.iter().position(|sample| sample.left != 0),
+            Some(first + 1)
+        );
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|i| samples[first + i].left),
+            [0, -125, -251, -377, -503, -629]
+        );
+    }
+}
+
+#[test]
 fn paced_audio_applies_commands_before_the_next_desktop_buffer() {
     let png = support::cart(
         b"

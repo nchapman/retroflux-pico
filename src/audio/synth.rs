@@ -40,6 +40,8 @@ pub(super) struct Voice {
     delta: u16,
     #[serde(default)]
     pub console_noise: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_level: Option<i32>,
     noise_phase: f32,
     noise_value: f32,
 }
@@ -112,8 +114,19 @@ impl Voice {
         (self.volume * 1792.0 + 0.0002) as i32
     }
 
+    // A noise tick keeps the mixer level it started with, including its
+    // outgoing 64 samples. Impulses still use the unscaled note volume.
+    pub fn latch_noise_fade(&mut self, music: &super::Music) {
+        if self.console_noise && self.music && music.slope > 0.0 && music.gain < 1.0 {
+            let gain = (music.gain * 256.0) as i32;
+            self.noise_level = Some(self.volume_256() * gain / 256 * 3 / 2);
+            self.music = false;
+        }
+    }
+
     pub fn mixer_level(&self) -> i32 {
-        self.volume_256() * 3 / 2
+        self.noise_level
+            .unwrap_or_else(|| self.volume_256() * 3 / 2)
     }
 
     // Integer periodic waves measured in the 0.2.7 mixer. Preserve

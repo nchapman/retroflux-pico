@@ -126,6 +126,7 @@ impl Machine {
             vm.install()?;
             state.vm = Some(vm);
         }
+        state.audio.advance_fade_in(&self.ram.0);
         let mut console = Console {
             bus: self.ram.bus(store),
             audio: &mut state.audio,
