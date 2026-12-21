@@ -185,6 +185,42 @@ fn reset_reinstalls_the_same_cart_and_cold_phase() {
 }
 
 #[test]
+fn large_live_guest_fits_the_fixed_checkpoint_and_resumes() {
+    // Shared strings are cheap in the guest but expand into repeated byte arrays in JSON.
+    let source = br#"
+        local s='abcd'
+        for i=1,8 do s=s..s end
+        local t={}
+        for i=1,800 do t[i]=s end
+        flip()
+        cls(#t[800]/128)
+    "#;
+    let mut host = load(source);
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    let mut branch = load(source);
+    branch.restore_state(&state).unwrap();
+    branch.run_frames(1).unwrap();
+    assert_eq!(
+        &branch.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn rewind_before_first_global_access_preserves_cycle_accounting() {
+    let source = b"function _draw() local x=-8 cls(abs(x)) end";
+    let mut host = load(source);
+    host.run_frames(2).unwrap();
+    let before = host.capture_state().unwrap();
+    host.run_frames(1).unwrap();
+    let after = host.capture_state().unwrap();
+    host.restore_state(&before).unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.capture_state().unwrap() == after);
+}
+
+#[test]
 fn fresh_instances_restore_at_load_init_and_both_frame_phases() {
     for prefix in 0..4 {
         let mut witness = load(DRAW);

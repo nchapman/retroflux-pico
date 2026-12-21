@@ -472,6 +472,7 @@ name = "retroflux-pico"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "miniz_oxide 0.9.1",
  "png",
  "retroflux-compare",
  "retroflux-core",

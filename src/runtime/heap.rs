@@ -96,14 +96,10 @@ impl Table {
 
     #[inline(always)]
     pub(super) fn cached(&self, global: &Global) -> Option<&Value> {
-        let (key, v) = self.fields.get(global.slot.get())?;
-        if let (Value::Bytes(a), Value::Bytes(b)) = (key, &global.key)
-            && a == b
-        {
-            Some(v)
-        } else {
-            None
-        }
+        // Fused dispatch charges different cycles than generic lookup. A
+        // cold slot after load must choose the same path as a warm rewind.
+        let slot = self.global_slot(global)?;
+        Some(&self.fields[slot].1)
     }
     #[inline]
     fn global_slot(&self, global: &Global) -> Option<usize> {

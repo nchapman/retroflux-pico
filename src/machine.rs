@@ -1,5 +1,6 @@
 //! One console instance. The compiled cartridge is immutable; only guest
 //! execution, devices and phase participate in a checkpoint.
+mod checkpoint;
 mod devices;
 mod ram;
 mod timing;
@@ -17,6 +18,7 @@ pub(crate) const SIZE: usize = 128;
 pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const SAVE_SIZE: usize = 32 + 256;
 const VERSION: &[u8] = b"P8T2";
+const COMPRESSED: &[u8] = b"P8Z2";
 const RAM_END: usize = 36 + 65536;
 
 // Legacy checkpoints always counted one step on the next update.
@@ -172,13 +174,21 @@ impl Machine {
             return Err("wrong state length");
         }
         let (payload, checksum) = bytes.split_at_mut(STATE_BYTES - 32);
-        payload[..4].copy_from_slice(VERSION);
+        let mut version = VERSION;
         payload[4..36].copy_from_slice(self.cart.id.as_bytes());
         payload[36..RAM_END].copy_from_slice(&self.ram.0);
         let mut dst = &mut payload[RAM_END + 4..];
-        serde_json::to_writer(&mut dst, &self.state).map_err(|_| "guest state exceeds capacity")?;
+        if serde_json::to_writer(&mut dst, &self.state).is_err() {
+            // Keep existing snapshots and the frontend's fixed buffer size. Only
+            // pay for compression when the expanded guest heap won't fit.
+            dst = &mut payload[RAM_END + 4..];
+            let used = checkpoint::compress(&self.state, dst)?;
+            dst = &mut dst[used..];
+            version = COMPRESSED;
+        }
         let unused = dst.len();
         dst.fill(0);
+        payload[..4].copy_from_slice(version);
         let used = (payload.len() - RAM_END - 4 - unused) as u32;
         payload[RAM_END..RAM_END + 4].copy_from_slice(&used.to_le_bytes());
         checksum.copy_from_slice(blake3::hash(payload).as_bytes());
@@ -189,7 +199,8 @@ impl Machine {
             return Err("wrong state length");
         }
         let (payload, checksum) = bytes.split_at(STATE_BYTES - 32);
-        if &payload[..4] != VERSION
+        let compressed = &payload[..4] == COMPRESSED;
+        if (!compressed && &payload[..4] != VERSION)
             || &payload[4..36] != self.cart.id.as_bytes()
             || checksum != blake3::hash(payload).as_bytes()
         {
@@ -203,6 +214,15 @@ impl Machine {
         let data = payload[RAM_END + 4..]
             .get(..size)
             .ok_or("invalid state size")?;
+        let decoded;
+        let data = if compressed {
+            decoded =
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, checkpoint::MAX_JSON)
+                    .map_err(|_| "invalid compressed state")?;
+            &decoded
+        } else {
+            data
+        };
         let mut state: State = serde_json::from_slice(data).map_err(|_| "invalid state data")?;
         if state.vm.is_some() != (state.frames > 1) {
             return Err("invalid frame phase");

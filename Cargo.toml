@@ -31,6 +31,7 @@ profile = []
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+miniz_oxide = "0.9"
 png = "0.18.1"
 blake3 = "1"
 retroflux-trace = { workspace = true, optional = true }

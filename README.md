@@ -54,7 +54,9 @@ embeds the font. Keep the file, path and resulting artifacts private. Unset
 ## Verification
 
 `mise run build:export` builds the locked release workspace. The core requires
-cartridge content; `libretro/core-info.toml` still has starter declarations.
+cartridge content. Save states are 2 MiB. The frontend owns the separate
+288-byte save RAM (`cartdata`); loading a state does not rewind that save.
+Restore both together to reproduce a branch with its original save data.
 See [quality checks](docs/quality.md) for the opt-in SDK/export comparison.
 Neither CI nor `check` proves parity.
 
