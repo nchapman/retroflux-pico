@@ -185,7 +185,7 @@ impl Audio {
             "music" => {
                 let ms = arg(1, 0) as f32;
                 if id == -1 {
-                    if ms > 0.0 {
+                    if ms > 0.0 && self.music.gain > 0.0 {
                         self.music.slope = -self.music.gain * (1000.0 / ms);
                     } else {
                         // Release reservations and stat() IDs synchronously.
@@ -321,10 +321,17 @@ impl Audio {
 
     // Advance before guest commands: a fade started on the step that earns
     // a callback has not elapsed yet. A 10 ms fade one step earlier is full.
-    pub(crate) fn advance_fade_in(&mut self, ram: &[u8]) {
+    pub(crate) fn advance_fade(&mut self, ram: &[u8]) {
         let m = &mut self.music;
-        if m.pattern >= 0 && m.slope > 0.0 && ram[0x5f2f] != 1 {
-            m.gain = (m.gain + m.slope / 60.0).min(1.0);
+        if m.pattern < 0 || m.slope == 0.0 || ram[0x5f2f] == 1 {
+            return;
+        }
+        let next = m.gain + m.slope / 60.0;
+        if next <= 0.0 {
+            // Release at the outgoing voice's level rather than muting its tail.
+            self.start_pattern(ram, -1);
+        } else {
+            m.gain = next.min(1.0);
         }
     }
 
@@ -340,13 +347,6 @@ impl Audio {
         m.tick += step;
         if (m.tick - m.tick.round()).abs() < 1e-8 {
             m.tick = m.tick.round();
-        }
-        if m.slope < 0.0 {
-            m.gain = (m.gain + (f64::from(m.slope) * dt) as f32).max(0.0);
-        }
-        if m.slope < 0.0 && m.gain == 0.0 {
-            self.start_pattern(ram, -1);
-            return;
         }
         // The official player emits the entire final tick before switching.
         if before < m.duration {

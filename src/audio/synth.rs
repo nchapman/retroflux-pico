@@ -116,11 +116,25 @@ impl Voice {
 
     // A noise tick keeps the mixer level it started with, including its
     // outgoing 64 samples. Impulses still use the unscaled note volume.
-    pub fn latch_noise_fade(&mut self, music: &super::Music) {
-        if self.console_noise && self.music && music.slope > 0.0 && music.gain < 1.0 {
-            let gain = (music.gain * 256.0) as i32;
-            self.noise_level = Some(self.volume_256() * gain / 256 * 3 / 2);
-            self.music = false;
+    pub fn latch_music_gain(&mut self, music: &super::Music) {
+        if !self.music {
+            return;
+        }
+        // A release inherits the last rendered level, not a gain reached
+        // between callbacks. Don't apply the live gain again on output.
+        self.music = false;
+        if music.gain < 1.0 {
+            if self.plain() {
+                let gain = (music.gain * 256.0) as i32;
+                let volume = self.volume_256() * gain / 256;
+                if self.console_noise {
+                    self.noise_level = Some(volume * 3 / 2);
+                } else {
+                    self.volume = volume as f32 / 1792.0;
+                }
+            } else {
+                self.volume *= music.gain;
+            }
         }
     }
 

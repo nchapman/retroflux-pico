@@ -530,7 +530,7 @@ impl Channel {
                 return 0.0;
             }
             let mut following = self.preview_tick(ram, control, voice);
-            following.latch_noise_fade(music);
+            following.latch_music_gain(music);
             self.noise_buffer
                 .boundary(&mut noise.1, voice, &following, self.main.id.is_none());
         }
@@ -547,7 +547,7 @@ impl Channel {
     ) -> i32 {
         if let Some(pending) = self.pending_noise.take() {
             let mut following = self.preview_tick(ram, control, &self.voice);
-            following.latch_noise_fade(music);
+            following.latch_music_gain(music);
             self.noise_buffer.boundary(
                 &mut noise.1,
                 &self.voice,
@@ -576,7 +576,7 @@ impl Channel {
                 // but its oscillator hasn't attacked yet.
                 next = self.voice.silent();
             } else if playing {
-                next.latch_noise_fade(music);
+                next.latch_music_gain(music);
                 signal = if next.console_noise {
                     self.noise_sample(ram, control, noise, &next, music)
                 } else {

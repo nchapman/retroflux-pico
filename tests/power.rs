@@ -5,6 +5,53 @@ use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
 #[test]
+fn music_fade_out_releases_on_the_next_elapsed_step() {
+    for (step, ms) in [(18, 10), (13, 50)] {
+        let png = support::cart(
+            format!(
+                "
+        poke(0x3100,0,65,66,67)
+        poke(0x3200,225,14)
+        poke(0x3241,200)
+        music(0)
+        n=0
+        function _update60()
+            n+=1
+            if n=={step} then music(-1,{ms}) end
+        end
+        function _draw() end"
+            )
+            .as_bytes(),
+        );
+        let mut host = TestHost::<Core>::load_with_options(
+            Content::Bytes(&png),
+            &[("pico_audio_clock", "paced")],
+        )
+        .unwrap();
+        host.run_frames(1 + 30).unwrap();
+        let samples = host.audio.samples();
+        assert_eq!(samples.len(), 10980);
+        if step == 13 {
+            assert_eq!(
+                [0, 1, 32, 63, 64].map(|i| samples[4392 + i].left),
+                [8062, 7936, -4031, 125, 0]
+            );
+            assert!(samples[4392 + 64..].iter().all(|sample| sample.left == 0));
+            continue;
+        }
+        assert_eq!(
+            [0, 1, 32, 63, 64].map(|i| samples[4392 + i].left),
+            [8062, 8062, -8062, 8062, 8062]
+        );
+        assert_eq!(
+            [0, 1, 32, 63, 64].map(|i| samples[6588 + i].left),
+            [-8062, -7936, -4031, 125, 0]
+        );
+        assert!(samples[6588 + 64..].iter().all(|sample| sample.left == 0));
+    }
+}
+
+#[test]
 fn music_fade_in_scales_noise_before_crossfading_ticks() {
     let png = support::cart(
         b"

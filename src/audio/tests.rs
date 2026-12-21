@@ -1257,6 +1257,18 @@ fn desktop_noise_replacement_crossfades_at_the_callback_boundary() {
 }
 
 #[test]
+fn fade_out_before_the_first_fade_in_step_releases_the_pattern() {
+    let mut ram = square();
+    ram[SONG..SONG + 4].copy_from_slice(&[0, 65, 66, 67]);
+    let mut audio = Audio::default();
+    audio.call(&ram, "music", &[0, 5000 * ONE, 3 * ONE]);
+    audio.call(&ram, "music", &[-ONE, 10 * ONE]);
+    assert_eq!(stat(&mut audio, &ram, 24), -1);
+    assert_eq!(stat(&mut audio, &ram, 16), -1);
+    assert_eq!(audio.call(&ram, "sfx", &[ONE]), Some(vec![0]));
+}
+
+#[test]
 fn immediate_music_stop_frees_reserved_channels_before_the_next_sample() {
     for (ms, pattern, track, channel) in [(0, -1, -1, 0), (100, 0, 0, 2)] {
         let mut ram = square();
@@ -1325,8 +1337,13 @@ fn music_reservation_interruption_and_fade_out() {
     assert_eq!(stat(&mut a, &ram, 20), 4);
     assert_eq!(stat(&mut a, &ram, 26), 4);
     a.call(&ram, "music", &[-ONE, 40 * ONE]);
+    // The host steps twice per 735-sample render.
+    a.advance_fade(&ram);
+    a.advance_fade(&ram);
     a.render(&ram);
     assert_eq!(stat(&mut a, &ram, 24), 0);
+    a.advance_fade(&ram);
+    a.advance_fade(&ram);
     a.render(&ram);
     assert_eq!(stat(&mut a, &ram, 24), -1);
 }
