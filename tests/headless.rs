@@ -118,6 +118,44 @@ fn table_random_uses_eight_fractional_bits() {
 }
 
 #[test]
+fn repeated_upvalue_reads_count_toward_startup_time() {
+    let mut host = load(
+        br#"
+        local a=1
+        local function read() return a,a,a,a,a,a,a,a end
+        for j=1,15000 do read() end
+        if t()==0x0.1111 then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn string_decoding_advances_the_startup_clock() {
+    let mut host = load(
+        br#"
+        local a='a' local b='b'
+        for i=1,10000 do a=a..b end
+        local first=t()
+        for i=1,6000 do a=a..'x' end
+        local second=t()
+        for i=1,100 do local piece=sub(a,1,4000) end
+        local third=t()
+        if first==0x0.3333 and second==0x0.8000 and third==0x0.9111 then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
 fn startup_work_advances_the_clock_in_thirtieths() {
     for (callback, ticks, time) in [("_update60", 2, "0x0.1555"), ("_update", 3, "0x0.1999")] {
         let source = format!(

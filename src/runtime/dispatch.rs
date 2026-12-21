@@ -20,14 +20,15 @@ pub(super) enum Arithmetic {
     Ge,
     Other,
 }
-impl Op {
-    #[inline(always)]
-    fn fetch<'a>(ops: &'a [Op], pc: usize, devices: &mut impl Devices) -> Answer<&'a Op> {
-        let op = ops.get(pc).ok_or("invalid program counter")?;
-        devices.charge_cpu(op.cycles(ops.get(pc + 1)));
-        Ok(op)
+impl super::compiler::Function {
+    pub(super) fn compute_cycles(&mut self) {
+        for (pc, op) in self.ops.iter().enumerate() {
+            self.cycles[pc] += op.cycles(self.ops.get(pc + 1));
+        }
     }
+}
 
+impl Op {
     // Approximate register-VM costs for the stack operations. Marks and
     // lexical scopes have no corresponding work in the console VM.
     fn cycles(&self, next: Option<&Op>) -> u32 {
@@ -47,7 +48,7 @@ impl Op {
             | Op::LocalIndex
             | Op::Index(_) => 2,
             Op::Call(_) | Op::LocalKey(_) | Op::FieldOperand(..) | Op::IterNext(..) => 3,
-            Op::Closure(_) => 4,
+            Op::Closure(_) | Op::Vararg(_) => 2,
             // The loop back edge already charges the two cycles measured
             // per pairs/all entry. IterCall only selects the dispatch path.
             Op::IterCall => 0,
@@ -777,6 +778,7 @@ impl Frame {
         objects: &mut [Object],
         fuel: &mut usize,
         handles: &mut Handles,
+        devices: &mut impl Devices,
     ) -> Answer<usize> {
         let (a, b) = operands;
         // A unique accumulator can grow in place. Its cached comparison
@@ -794,6 +796,8 @@ impl Frame {
             super::strings::check_size(len)?;
             // Vec growth is amortized over the appended bytes, not the prefix.
             charge(fuel, 4 + rhs.len() / 8)?;
+            // Account for the operand and binary op skipped by fusion.
+            devices.charge_cpu(2 + super::strings::concat_cycles(len));
             bytes.data.extend_from_slice(&rhs);
             return Ok(4);
         }
@@ -968,12 +972,13 @@ impl Frame {
     #[inline]
     pub(super) fn dispatch<'a>(
         &mut self,
-        ops: &'a [Op],
+        function: &'a super::compiler::Function,
         objects: &mut [Object],
         budget: &mut usize,
         devices: &mut impl Devices,
         handles: &mut Handles,
     ) -> Answer<&'a Op> {
+        let ops = &function.ops;
         let mut remaining = *budget;
         let fuel = &mut remaining;
         if self.scopes.len() > 256 || self.marks.len() > 256 {
@@ -981,7 +986,8 @@ impl Frame {
         }
         let mut pc = self.pc;
         let pending = loop {
-            let op = Op::fetch(ops, pc, devices)?;
+            let op = ops.get(pc).ok_or("invalid program counter")?;
+            devices.charge_cpu(function.cycles[pc]);
             if self.stack.len() > 65536 {
                 return Err("guest stack limit".into());
             }
@@ -1069,7 +1075,8 @@ impl Frame {
                     pc += self.local_key(objects, *depth, &ops[pc..], fuel)?;
                 }
                 Op::AssignLocal(a, b) => {
-                    pc += self.assign_local((*a, *b), &ops[pc..], objects, fuel, handles)?;
+                    pc +=
+                        self.assign_local((*a, *b), &ops[pc..], objects, fuel, handles, devices)?;
                     if handles.full() {
                         break &Op::Collect;
                     }

@@ -1,6 +1,6 @@
 //! Byte-oriented z8lua string operations and PICO-8 conversions.
 
-use super::{Value, Vm};
+use super::{Devices, Value, Vm};
 use crate::fixed;
 use std::borrow::Cow;
 
@@ -13,6 +13,7 @@ impl Vm {
         &mut self,
         name: &str,
         args: &[Value],
+        devices: &mut impl Devices,
     ) -> Result<Option<Vec<Value>>, String> {
         let first = args.first();
         let value = match name {
@@ -29,16 +30,19 @@ impl Vm {
                 if byte {
                     return Ok(Some(byte_values(slice)?));
                 }
+                devices.charge_cpu(slice.len() as u32);
                 Value::string(slice.to_vec())
             }
             "chr" => {
                 check_size(args.len())?;
                 self.spend(args.len())?;
+                devices.charge_cpu(2 * args.len() as u32);
                 Value::string(args.iter().map(|v| (v.number() >> 16) as u8).collect())
             }
             "ord" => {
                 let values = ord(args)?;
                 self.spend(values.len().saturating_sub(1))?;
+                devices.charge_cpu(2 * values.len() as u32);
                 return Ok(Some(values));
             }
             "split" => {
@@ -86,6 +90,12 @@ impl Vm {
         };
         Ok(Some(vec![value]))
     }
+}
+
+// The console charges for the entire result even when we reuse the
+// accumulator. stat(1) rises one cycle at lengths 33, 65, ...
+pub(super) fn concat_cycles(len: usize) -> u32 {
+    len.div_ceil(32) as u32
 }
 
 pub(super) fn check_size(len: usize) -> Result<(), String> {

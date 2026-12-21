@@ -234,7 +234,7 @@ impl Vm {
                         | "select"
                         | "tostring"
                 ) || name.starts_with("string."))
-                    && let Some(values) = self.string_call(name, args)?
+                    && let Some(values) = self.string_call(name, args, devices)?
                 {
                     return Ok(values);
                 }

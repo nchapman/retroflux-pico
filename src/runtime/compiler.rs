@@ -99,6 +99,7 @@ pub(super) struct Function {
     pub all_iterator: bool,
     has_goto: bool,
     pub ops: Vec<Op>,
+    pub cycles: Vec<u32>,
 }
 pub(crate) struct Program(pub(super) Vec<Function>);
 
@@ -134,6 +135,9 @@ impl Program {
         let mut program = Self(Vec::new());
         program.function(&[], &chunk)?;
         specialize(&mut program.0, 0, &mut vec![]);
+        for function in &mut program.0 {
+            function.compute_cycles();
+        }
         // The first helper defines all; its first closure is the iterator.
         // Mark that specific prototype, never the replaceable global binding.
         let Some(Op::Closure(iterator)) = program.0[1]
@@ -179,6 +183,7 @@ impl Program {
             params: names_of(params),
             all_iterator: false,
             has_goto: !c.gotos.is_empty(),
+            cycles: vec![0; c.ops.len()],
             ops: c.ops,
         };
         Ok(index)
@@ -226,6 +231,12 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
             }
             Op::Load(name) => {
                 if let Some(depth) = offset(name) {
+                    // The register VM reads a captured variable in two cycles
+                    // instead of a local move. Only lexical scope matters,
+                    // not whether a save or closure materialized the frame.
+                    if depth >= locals.len() - outer {
+                        f.cycles[pc] = 1;
+                    }
                     f.ops[pc] = Op::LoadLocal(depth);
                 } else if offset("_ENV").is_none() {
                     f.ops[pc] = Op::LoadGlobal(Global::new(name));
@@ -234,6 +245,9 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
             Op::Assign(targets) => {
                 if let [Destination::Name(name)] = targets.as_slice() {
                     if let Some(depth) = offset(name) {
+                        if depth >= locals.len() - outer {
+                            f.cycles[pc] = 2;
+                        }
                         f.ops[pc] = Op::StoreLocal(depth);
                     } else if offset("_ENV").is_none() {
                         f.ops[pc] = Op::StoreGlobal(Global::new(name));
@@ -272,10 +286,10 @@ fn specialize(functions: &mut [Function], base: usize, locals: &mut Vec<Name>) {
     locals.truncate(outer);
     // Keep each trailing instruction at its original PC for branches and
     // suspended callers. The leading load skips it only on a fast-path hit.
-    fuse_loads(&mut f.ops);
+    fuse_loads(&mut f.ops, &mut f.cycles);
 }
 
-fn fuse_loads(ops: &mut [Op]) {
+fn fuse_loads(ops: &mut [Op], surcharges: &mut [u32]) {
     for pc in 1..ops.len() {
         ops[pc - 1] = match (&ops[pc - 1], &ops[pc]) {
             (Op::Enter, Op::Leave) => Op::EmptyScope,
@@ -283,6 +297,9 @@ fn fuse_loads(ops: &mut [Op]) {
             (Op::Mark, Op::LoadLocal(depth))
                 if !matches!(ops.get(pc + 1), Some(Op::ReadField(..) | Op::Binary(..))) =>
             {
+                // MarkLocal already costs one local move. Carry only the
+                // upvalue surcharge from the load it always skips.
+                surcharges[pc - 1] = surcharges[pc];
                 Op::MarkLocal(*depth)
             }
             (Op::LoadLocal(depth), Op::ReadField(..)) => Op::LocalField(*depth),

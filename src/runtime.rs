@@ -365,9 +365,9 @@ impl Vm {
             }
             let frame = self.frames.last_mut().ok_or("missing frame")?;
             let id = frame.function;
-            let ops = &program.0.get(id).ok_or("invalid function")?.ops;
+            let function = program.0.get(id).ok_or("invalid function")?;
             let op = frame.dispatch(
-                ops,
+                function,
                 &mut self.objects,
                 &mut self.fuel,
                 devices,
@@ -392,7 +392,7 @@ impl Vm {
     fn execute(&mut self, program: &Program, devices: &mut impl Devices, op: &Op) -> Answer<bool> {
         match op {
             Op::Collect => (),
-            Op::Binary(_, op) => self.binary_slow(program, op)?,
+            Op::Binary(_, op) => self.binary_slow(program, op, devices)?,
             Op::LoadGlobal(global) => self.push(self.load_global(global)?)?,
             Op::StoreGlobal(global) => {
                 let v = self.frame()?.single()?;
@@ -477,13 +477,21 @@ impl Vm {
         }
         Ok(false)
     }
-    fn binary_slow(&mut self, program: &Program, op: &str) -> Answer<()> {
+    fn binary_slow(
+        &mut self,
+        program: &Program,
+        op: &str,
+        devices: &mut impl Devices,
+    ) -> Answer<()> {
         let b = self.pop()?;
         let a = self.pop()?;
         if let Some(f) = self.operator(op, &a, &b)? {
             self.invoke_args(program, f, &mut [a, b], Results::One)
         } else {
             let v = self.binary(op, a, b)?;
+            if op == ".." {
+                devices.charge_cpu(strings::concat_cycles(v.bytes_len()));
+            }
             self.push(v)
         }
     }

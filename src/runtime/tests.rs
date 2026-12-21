@@ -469,7 +469,7 @@ fn pairs_does_not_consume_a_key_when_binding_runs_out_of_fuel() {
     // The call fits, but the two loop variables need eight more units.
     let error = frame
         .dispatch(
-            ops,
+            &program.0[0],
             &mut vm.objects,
             &mut 17,
             &mut Output::default(),
