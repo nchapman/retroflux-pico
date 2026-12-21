@@ -376,7 +376,11 @@ impl Channel {
         self.length = length;
         self.music = music;
         self.release = false;
-        self.previous = (255, 255);
+        // At a nonzero SFX offset, play() compares the incoming key and
+        // instrument to the last audible pair before restarting the child.
+        if position == 0.0 || music {
+            self.previous = (255, 255);
+        }
     }
 
     fn resume(&mut self, ram: &[u8], tick: f64) {

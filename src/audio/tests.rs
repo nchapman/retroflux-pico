@@ -736,6 +736,44 @@ fn desktop_noise_rests_retain_the_walk_before_the_release() {
 }
 
 #[test]
+fn desktop_custom_retrigger_at_an_offset_keeps_the_child_cursor() {
+    // Twelve ticks per callback leave the eight-tick child in its quiet
+    // half. Retriggering at zero starts over; seeking to the same key does not.
+    let mut ram = square();
+    ram[SOUND + 65..SOUND + 68].copy_from_slice(&[1, 0, 8]);
+    for i in 0..8 {
+        ram[SOUND + 2 * i..SOUND + 2 * i + 2].copy_from_slice(&[152, if i < 4 { 14 } else { 6 }]);
+    }
+    let parent = SOUND + 8 * 68;
+    ram[parent + 65] = 8;
+    for i in 0..4 {
+        ram[parent + 2 * i..parent + 2 * i + 2].copy_from_slice(&[24, 142]);
+    }
+    for (offset, expected) in [
+        (0, [-9723, 6337, -888, 4614, 3431, -2646]),
+        (2, [-9636, 2716, -380, 1977, 8007, -1134]),
+    ] {
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        let mut pcm = [[0; 2]; 2196];
+        for _ in 0..2 {
+            audio.render_into(&ram, &mut pcm);
+        }
+        for _ in 0..2 {
+            for _ in 0..6 {
+                audio.call(&ram, "sfx", &[8 * ONE, 0, offset * ONE, 2 * ONE]);
+            }
+            audio.render_into(&ram, &mut pcm);
+        }
+        assert_eq!(
+            [1, 64, 120, 732, 914, 1800].map(|i| pcm[i][0]),
+            expected,
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
 fn desktop_custom_notes_transpose_before_quantizing_pitch() {
     // Single custom note over a looping saw. The transposed key can
     // fall outside the six-bit range of either note in sound RAM.
