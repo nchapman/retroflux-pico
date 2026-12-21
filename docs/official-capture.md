@@ -194,8 +194,12 @@ The temporary game copies and WAVs are deleted. Use only with trusted carts.
 On macOS the gameplay diagnostic uses a controlled callback clock. With
 the asynchronous dummy driver a pulse every six updates produced gaps of
 11–17 ticks. Instead, the wrapper prints the input step after each update.
-The host drains SDL's disk output FIFO in whole pages as callbacks come
-due. The comparison still uses the player's own WAV, not the FIFO. Page
+Before processing input steps, the host drains one silent 4 KiB page from
+SDL's disk output FIFO. This primes a fourth callback during boot. Without
+that prime, the first buffer sometimes advanced music by only 11 ticks
+instead of 12 (`stat(26)` at step 7), shifting onset by 183 samples.
+The host counts the prime when rounding subsequent drains to whole pages.
+The comparison still uses the player's own WAV, not the FIFO. Page
 size and initial buffering are empirical for this desktop build. Use
 `--unpaced` for the original dummy-driver comparison.
 
@@ -207,8 +211,8 @@ The SDK runs the BIOS step before submitting the first frozen mask. At
 retains 735 samples every other step. Restore checkpoints with the same
 startup clock option; the host selects the clock, not the save state.
 
-The paced Pico Frogger pilot matched all 44,100 samples across repeated
-official captures and the SDK, including music changes and SFX. This does
+With the primed clock, 16 consecutive 300-step Pico Frogger captures each
+matched the SDK for all 44,100 samples, including music changes and SFX. This does
 not establish unpaced playback latency or whole-game parity. Treat differing
 official repeats as inconclusive and missing captures as blocked. The compact
 wrapper's input and timing limitations still apply.

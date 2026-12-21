@@ -8,6 +8,7 @@ import time
 # A callback covers twelve whole 183-sample ticks (mono s16). One 60 Hz
 # step earns 735 bytes. The disk writer flushes whole 4 KiB pages; on this
 # host the initial blocked write already includes three callbacks of lead.
+# Prime one more during boot, before counting guest updates.
 BUFFER = 2196
 PAGE = 4096
 MARK = b'retroflux:clock:'
@@ -16,7 +17,7 @@ DONE = b'retroflux:complete:'
 
 def drain_size(step):
     packets = step * 735 // (2 * BUFFER)
-    return ((packets + 3) * 2 * BUFFER + PAGE - 1) // PAGE * PAGE
+    return ((packets + 4) * 2 * BUFFER + PAGE - 1) // PAGE * PAGE
 
 
 def lines(stream, deadline):
@@ -34,7 +35,25 @@ def lines(stream, deadline):
         yield from complete
 
 
+def drain(fifo, size, *, prime=False):
+    deadline = time.monotonic() + (5 if prime else 1)
+    while size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([fifo], [], [], remaining)[0]:
+            raise ValueError('desktop audio FIFO timed out')
+        try:
+            chunk = os.read(fifo, size)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise ValueError('desktop audio FIFO underrun')
+        if prime and any(chunk):
+            raise ValueError('expected a silent startup page')
+        size -= len(chunk)
+
+
 def drive(output, fifo, steps):
+    drain(fifo, PAGE, prime=True)
     previous = 0
     stride = None
     for line in output:
@@ -50,18 +69,7 @@ def drive(output, fifo, steps):
         if stride not in (1, 2) or step != previous + stride or previous >= steps:
             raise ValueError('invalid audio clock step')
         size = drain_size(step) - drain_size(previous)
-        deadline = time.monotonic() + 1
-        while size:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([fifo], [], [], remaining)[0]:
-                raise ValueError('desktop audio FIFO timed out')
-            try:
-                chunk = os.read(fifo, size)
-            except BlockingIOError:
-                continue
-            if not chunk:
-                raise ValueError('desktop audio FIFO underrun')
-            size -= len(chunk)
+        drain(fifo, size)
         previous = step
     raise ValueError('missing audio clock completion')
 

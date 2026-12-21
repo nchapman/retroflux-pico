@@ -28,30 +28,49 @@ class AudioClockTests(unittest.TestCase):
                         packets.append(fifo.tell())
                     yield audio_clock.DONE + str(stride).encode()
                 self.assertEqual(audio_clock.drive(output(), fifo.fileno(), 300), stride)
-                self.assertEqual(packets[6 // stride - 2], 0)
-                self.assertEqual(packets[6 // stride - 1], 4096)
-                # Fifty callbacks plus initial lead, rounded to whole pages.
-                self.assertEqual(packets[-1], 53 * 4392 // 4096 * 4096 + 4096 - 4 * 4096)
+                # Drain one silent page before updates, then charge the first
+                # callback at step six. Include the prime in page rounding.
+                self.assertEqual(packets[6 // stride - 2], 4096)
+                self.assertEqual(packets[6 // stride - 1], 8192)
+                self.assertEqual(packets[60 // stride - 1], 12 * 4096)
+                self.assertEqual(packets[-1], 54 * 4392 // 4096 * 4096 + 4096 - 4 * 4096)
 
     def test_clock_drains_a_page_across_partial_reads(self):
         output = [audio_clock.MARK + str(i).encode() for i in (2, 4, 6)]
         output.append(audio_clock.DONE + b'2')
         with tempfile.TemporaryFile() as fifo:
-            fifo.write(bytes(4096))
+            fifo.write(bytes(8192))
             fifo.seek(0)
             read = audio_clock.os.read
             with patch.object(audio_clock.os, 'read', lambda fd, n: read(fd, min(n, 1000))):
                 audio_clock.drive(output, fifo.fileno(), 6)
-            self.assertEqual(fifo.tell(), 4096)
+            self.assertEqual(fifo.tell(), 8192)
+
+    def test_reject_non_silent_startup_before_reading_guest_steps(self):
+        with tempfile.TemporaryFile() as fifo:
+            fifo.write(bytes(4095) + b'\x01')
+            fifo.seek(0)
+            with self.assertRaisesRegex(ValueError, 'silent'):
+                audio_clock.drive([], fifo.fileno(), 6)
 
     def test_missing_steps_and_short_fifo_reads_fail_closed(self):
         with tempfile.TemporaryFile() as fifo:
+            fifo.write(bytes(4096))
             mark = audio_clock.MARK
             for lines in ([mark + b'1', mark + b'3'], [audio_clock.DONE + b'1'],
-                          [mark + b'2', audio_clock.DONE + b'2'],
-                          [mark + b'2', mark + b'4', mark + b'6']):
+                          [mark + b'2', audio_clock.DONE + b'2']):
+                fifo.seek(0)
                 with self.subTest(lines=lines), self.assertRaises(ValueError):
                     audio_clock.drive(lines, fifo.fileno(), 6)
+
+            steps = [mark + b'2', mark + b'4', mark + b'6']
+            fifo.seek(0)
+            with self.assertRaisesRegex(ValueError, 'FIFO underrun'):
+                audio_clock.drive(steps, fifo.fileno(), 6)
+            fifo.write(bytes(4096))
+            fifo.seek(0)
+            with self.assertRaisesRegex(ValueError, 'missing audio clock completion'):
+                audio_clock.drive(steps, fifo.fileno(), 6)
 
 
 class AudioProbeTests(unittest.TestCase):
