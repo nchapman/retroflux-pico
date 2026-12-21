@@ -140,3 +140,10 @@ inputs and Lab, not a model. It reports missing games, partial observations
 and compact-only matches as blocked. Any measured mismatch takes precedence
 in the per-game total. Replay commands and checksums are printed per game.
 Lifecycle, storage and cross-adapter checks are separate requirements.
+
+The batch reports **combined exact matches**, not the separate video and
+[audio acceptance results](../../ROADMAP.md#gameplay-acceptance). If audio
+differs or is blocked on a compact trial, the batch skips guarded video.
+Run `python -B tools/game_video.py --trial "$TRIAL" --host-steps` directly
+for that trial before reporting full visual coverage. Count the guarded
+video result separately; leave the raw audio result unchanged.
