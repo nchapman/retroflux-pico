@@ -245,7 +245,10 @@ impl Cursor {
                     voice.noise_tick();
                 }
             }
-            if plain && voice.volume == 0.0 {
+            // An echo send keeps the oscillator running through the muted
+            // first tick of a fade-in, as it does for custom voices.
+            let muted_attack = effect == 4 && !(voice.filters / 24).is_multiple_of(3);
+            if plain && voice.volume == 0.0 && !muted_attack {
                 *voice = voice.silent();
             } else if !voice.custom {
                 voice.advance(control.dt);

@@ -56,6 +56,9 @@ impl Voice {
             phase: if restart { 0.0 } else { self.phase },
             noise_phase: if restart { 0.0 } else { self.noise_phase },
             noise_value: self.noise_value,
+            // Releasing the oscillator does not disconnect the delay line.
+            // Keep the selected echo tap until the next note sets its sends.
+            filters: (self.filters / 24 % 3) * 24,
             secondary: self.secondary,
             ..Self::default()
         }

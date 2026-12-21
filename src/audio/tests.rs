@@ -525,6 +525,67 @@ fn desktop_square_filters_feed_damped_pcm_back_into_echo() {
 }
 
 #[test]
+fn echo_clocks_the_silent_first_tick_of_a_fade_in() {
+    // Two independent desktop takes per header, triangle at key 17.
+    for (header, expected) in [
+        (
+            0,
+            [-43, -84, -122, -245, -353, 2678, 2811, 2812, 2171, 2262],
+        ),
+        (
+            24,
+            [36, 76, 118, 312, 517, -2080, -2204, -2330, -1554, -1645],
+        ),
+    ] {
+        let mut ram = square();
+        ram[SOUND..SOUND + 68].fill(0);
+        ram[SOUND..SOUND + 2].copy_from_slice(&[17, 74]);
+        ram[SOUND + 64..SOUND + 66].copy_from_slice(&[header, 4]);
+        let mut audio = Audio::default();
+        audio.desktop_start();
+        audio.call(&ram, "sfx", &[0, ONE]);
+        let mut pcm = [[0; 2]; 367];
+        audio.render_into(&ram, &mut pcm);
+        assert!(pcm[..184].iter().all(|s| *s == [0; 2]));
+        assert_eq!(
+            [184, 185, 186, 190, 200, 245, 246, 247, 365, 366].map(|i| pcm[i][0]),
+            expected,
+            "header {header}"
+        );
+    }
+}
+
+#[test]
+fn echo_feedback_continues_through_rests_and_after_the_last_note() {
+    // Independent desktop captures, channel 1, square at key 17. The
+    // oscillator releases at sample 732 but the wet signal keeps decaying.
+    for (header, expected) in [
+        (24, [1726, 1704, -875, -287, -863, 863, -512, 431, 107]),
+        (48, [1151, 1124, -583, 575, -575, 575, -575, 575, 287]),
+    ] {
+        for later_note in [false, true] {
+            let mut ram = square();
+            ram[SOUND..SOUND + 68].fill(0);
+            ram[SOUND..SOUND + 2].copy_from_slice(&[209, 2]);
+            ram[SOUND + 64..SOUND + 66].copy_from_slice(&[header, 4]);
+            if later_note {
+                ram[SOUND + 8..SOUND + 10].copy_from_slice(&[209, 2]);
+            }
+            let mut audio = Audio::default();
+            audio.desktop_start();
+            audio.call(&ram, "sfx", &[0, ONE]);
+            let mut pcm = [[0; 2]; 2196];
+            audio.render_into(&ram, &mut pcm);
+            assert_eq!(
+                [732, 733, 795, 796, 910, 1098, 1150, 1464, 2195].map(|i| pcm[i][0]),
+                expected,
+                "header {header}, later note {later_note}"
+            );
+        }
+    }
+}
+
+#[test]
 fn custom_echo_clocks_the_muted_attack_and_precedes_the_crossfade() {
     let mut ram = square();
     ram[SOUND..SOUND + 10].copy_from_slice(&[209, 2, 209, 2, 81, 11, 81, 11, 81, 9]);
