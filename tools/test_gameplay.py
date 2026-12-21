@@ -34,6 +34,13 @@ class GameplayTests(unittest.TestCase):
         self.assertEqual(gameplay.status('matched', 'matched', trial), 'matched')
         for other in ({'steps_per_update': 2}, {'compact': 1}):
             self.assertEqual(gameplay.status('matched', 'matched', trial | other), 'blocked')
+        for stride in (1, 2):
+            compact = dict(steps_per_update=stride, compact=stride)
+            self.assertEqual(gameplay.status('matched', 'matched', compact, full='matched'), 'blocked')
+            self.assertEqual(gameplay.status('matched', 'matched', compact, full='matched',
+                                             checked_audio='matched'), 'matched')
+            self.assertEqual(gameplay.status('matched', 'matched', compact, full='blocked',
+                                             checked_audio='matched'), 'blocked')
         slow = {'steps_per_update': 2}
         self.assertEqual(gameplay.status('matched', 'matched', slow, full='matched'), 'matched')
         self.assertEqual(gameplay.status('matched', 'matched', slow, full='blocked'), 'blocked')

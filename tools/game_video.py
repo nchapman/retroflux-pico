@@ -112,20 +112,33 @@ def verify_steps(reviewed, boundaries, host, stride=2, *, gif_stack=None):
         raise ValueError('official host steps disagree with reviewed observations')
 
 
-def compare_steps(path, masks, gif, native, stride):
+def compare_steps(path, masks, gif, native, stride, compact=None):
     if hashlib.sha256(pico.DEFAULT.read_bytes()).hexdigest() != pico.PLAYER:
         raise ValueError('unexpected PICO-8 player revision')
     steps = len(masks)
     reviewed = pico.frame_hashes(gif, steps // stride)
     captures = []
     with tempfile.TemporaryDirectory(dir=pico.PRIVATE) as tmp:
-        for half in (False, True):
-            work = Path(tmp) / ('host' if half else 'boundaries')
+        if compact and gif.suffix != '.tiff':
+            raise ValueError('checked compact replay requires reviewed screens')
+        # Compact 30 Hz trials need a guarded native run to verify every
+        # saved draw, plus two independent captures of the full host clock.
+        schedules = (False, True, True) if compact == 2 else (False, True)
+        for index, half in enumerate(schedules):
+            work = Path(tmp) / str(index)
             work.mkdir()
-            options = {'host_steps': half} if stride == 2 else {'screens': True}
+            if compact:
+                options = dict(compact=compact, screens=True, host_steps=half and stride == 2)
+            else:
+                options = {'host_steps': half} if stride == 2 else {'screens': True}
             if pico.capture(pico.DEFAULT, work, path.read_bytes(), masks.hex().encode(),
                             **options) != stride:
                 raise ValueError('unexpected official cadence')
+            if compact == 2 and not half:
+                draws, _ = screen_sequence(work / 'out', steps // stride)
+                if draws != reviewed:
+                    raise ValueError('guarded native capture differs from reviewed screens')
+                continue
             stack = work / 'steps.tiff'
             hashes, _ = screen_sequence(work / 'out', steps, stack)
             captures.append(hashes)
@@ -153,7 +166,8 @@ def main():
     # each mask pair already duplicates the first step as in game_audio.
     native = subprocess.check_output(command, input=masks, cwd=pico.ROOT, timeout=600)
     if args.host_steps:
-        matched, different, pixels, first = compare_steps(path, masks, gif, native, stride)
+        compact = json.loads((args.trial / 'trial.json').read_text()).get('compact')
+        matched, different, pixels, first = compare_steps(path, masks, gif, native, stride, compact)
     else:
         matched, different, pixels, first = compare(gif, native, steps, stride)
     print(f'Observable RGB565 frames: {matched} matched, {different} differing, 0 blocked; '

@@ -45,12 +45,14 @@ def run(tool, folder, *args):
     return 'blocked'
 
 
-def status(video, audio, trial, *, full=None):
-    if 'differing' in (video, audio, full):
+def status(video, audio, trial, *, full=None, checked_audio=None):
+    if 'differing' in (video, audio, full, checked_audio):
         return 'differing'
     if trial['steps_per_update'] != 1 and full != 'matched':
         return 'blocked'
-    if 'blocked' in (video, audio) or trial.get('compact'):
+    if trial.get('compact') and (full != 'matched' or checked_audio != 'matched'):
+        return 'blocked'
+    if 'blocked' in (video, audio):
         return 'blocked'
     return 'matched'
 
@@ -83,7 +85,13 @@ def main():
             video = run('game_video.py', folder)
             full = None
         audio = run('game_audio.py', folder, '--case', name, '--full')
-        outcome = status(video, audio, trial, full=full)
+        checked_audio = None
+        if trial.get('compact') and video == audio == 'matched':
+            full = run('game_video.py', folder, '--host-steps')
+            if full == 'matched':
+                checked_audio = run('game_audio.py', folder, '--case', name, '--full', '--checked-compact')
+            print(f'{name}: guarded host video {full}, guarded PCM {checked_audio}', flush=True)
+        outcome = status(video, audio, trial, full=full, checked_audio=checked_audio)
         counts[outcome] += 1
         print(f'{name}: {outcome} (observable video {video}, paced audio {audio})', flush=True)
     print('Gameplay only:', ', '.join(f'{counts[k]} {k}' for k in ('matched', 'differing', 'blocked')))

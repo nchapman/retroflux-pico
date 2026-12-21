@@ -45,7 +45,7 @@ def trial_route(folder, case_id, case, steps):
     return path, cart, inputs, checksum
 
 
-def source(binary, work, cart, inputs, *, compact=None):
+def source(binary, work, cart, inputs, *, compact=None, checked=False):
     (work / 'home').mkdir()
     (work / 'out').mkdir()
     (work / 'game.p8.png').write_bytes(cart)
@@ -54,7 +54,7 @@ def source(binary, work, cart, inputs, *, compact=None):
         raise ValueError('PICO-8 could not convert the PNG cartridge')
     original = (work / 'game.p8').read_bytes()
     if compact:
-        return pico.compact_copy(work, original, inputs, compact, audio=True)
+        return pico.compact_copy(work, original, inputs, compact, audio=True, checked=checked)
     code = pico.instrument(original, inputs)
     # Retain the visual diagnostic's input timing and completion marker.
     for old, new in [(b"extcmd('rec_frames')", b"extcmd('audio_rec')"),
@@ -135,6 +135,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', default='pico-frogger')
     parser.add_argument('--trial', type=Path, help='private visual trial instead of the frozen route')
+    parser.add_argument('--checked-compact', action='store_true',
+                        help='require stable callback boundaries and default repeat registers')
     window = parser.add_mutually_exclusive_group()
     window.add_argument('--steps', type=int, help='60 Hz input steps from boot (default 300)')
     window.add_argument('--full', action='store_true', help='all recording steps and raw paced PCM')
@@ -166,13 +168,15 @@ def main():
             print('Compact diagnostic: default repeats, clock before flip or draw')
     else:
         path, cart, inputs, checksum = route(args.case, case, args.steps)
+    if args.checked_compact and not (compact and args.full):
+        raise ValueError('checked replay requires a compact trial and --full')
     args.steps = len(inputs) // 2
     print(f'{args.case}: {args.steps} steps, {checksum}', flush=True)
     root = pico.PRIVATE / 'captures'
     root.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp)
-        code = source(binary, work, cart, inputs, compact=compact)
+        code = source(binary, work, cart, inputs, compact=compact, checked=args.checked_compact)
         first, stride = capture(binary, work / 'a', code, args.steps, paced, compact=bool(compact))
         second, repeat_stride = capture(binary, work / 'b', code, args.steps, paced, compact=bool(compact))
         if args.trial and paced and stride != report.get('steps_per_update'):

@@ -102,7 +102,7 @@ def screen_hook(code):
 SHRINK_REVISION = 'c5e9977500f611742b933345b8224fb7be2ac382'
 
 
-def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False):
+def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False, checked=False, host=False):
     import compact_probe
     tool = Path(os.environ.get('SHRINKO8', ''))
     if not tool.is_absolute() or tool.name != 'shrinko8.py' or not tool.is_file():
@@ -111,7 +111,7 @@ def compact_copy(work, cart, inputs, stride, *, audio=False, screens=False):
     if (subprocess.check_output(git + ['rev-parse', 'HEAD']).decode().strip() != SHRINK_REVISION
             or subprocess.check_output(git + ['status', '--porcelain'])):
         raise ValueError('expected clean pinned Shrinko8 checkout')
-    code = compact_probe.instrument(cart, inputs, stride, audio, screens=screens)
+    code = compact_probe.instrument(cart, inputs, stride, audio, screens=screens, checked=checked, host=host)
     original, result = work / 'before.p8', work / 'compact.p8'
     original.write_bytes(code)
     # Do not pass model credentials to external helpers or log private source.
@@ -130,7 +130,8 @@ def capture(binary, work, cart, inputs, *, screens=False, compact=None, host_ste
         raise ValueError('PICO-8 could not convert the PNG cartridge')
     source = (work/'game.p8').read_bytes()
     if compact:
-        probe = compact_copy(work, source, inputs, compact, screens=screens)
+        probe = compact_copy(work, source, inputs, compact, screens=screens,
+                             checked=host_steps is not None, host=bool(host_steps))
     else:
         probe = instrument(source, inputs, host_steps=host_steps)
         if screens:

@@ -107,6 +107,23 @@ standalone flip or on return from the update, before drawing. These are
 **diagnostics**, not proof of controller parity. The same tool is needed to
 recapture compact audio. The SDK always loads the original PNG.
 
+A compact match alone stays blocked. After matching all saved observations
+and two raw audio runs, the batch adds checked replays:
+
+```sh
+python -B tools/game_video.py --trial "$TRIAL" --host-steps
+python -B tools/game_audio.py --trial "$TRIAL" --case "$CASE" --full --checked-compact
+```
+
+These require paired 30 Hz masks, reject explicit flips, and check the live
+repeat delay and period before accepting each packed input. Nondefault
+registers prevent completion. Two fresh official screen sequences must agree
+on every host step. At 30 Hz a separate guarded native run must reproduce
+all reviewed draws; both 60 Hz runs advance the guest only on even steps
+and must preserve those draws too. Two additional guarded audio runs must
+match from sample zero. This verifies response to injected masks, not the
+desktop player's physical controller polling.
+
 After visual review put `event.json` next to `trial.json` with a one-based
 `frame`, a description in `event` and the same `recording_checksum`. Run
 `python -B tools/gameplay.py "$TRIAL" "$OTHER_TRIAL"` with one reviewed

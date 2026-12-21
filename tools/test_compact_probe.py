@@ -55,6 +55,16 @@ function f() obj.flip() obj:flip() myflip() obj.flip=true end
         self.assertNotIn(b'audio_', out)
         self.assertNotIn(b'rec_frames', screen_hook(out))
 
+    def test_checked_replay_rejects_unverified_boundaries(self):
+        for cart in (CART + b'local f=flip', CART.replace(b'() end', b'() flip() end')):
+            with self.assertRaisesRegex(ValueError, 'flip'):
+                instrument(cart, b'0000', 1, True, checked=True)
+        with self.assertRaisesRegex(ValueError, 'paired'):
+            instrument(CART.replace(b'_update60', b'_update'), b'0100', 2, True, checked=True)
+        with self.assertRaisesRegex(ValueError, 'draw'):
+            instrument(HEADER + b'function _update() end', b'0000', 2, False,
+                       screens=True, checked=True, host=True)
+
     def test_audio_includes_its_own_clock_not_video(self):
         out = instrument(CART.replace(b'_update60', b'_update'), b'3f10', 2, True)
         for name in (b'audio_rec', b'audio_end', b'retroflux:clock:', b'retroflux:complete:2'):
@@ -81,6 +91,29 @@ function f() obj.flip() obj:flip() myflip() obj.flip=true end
 
 @unittest.skipUnless(os.environ.get('TEST_PICO8') == '1', 'requires a trusted local PICO-8')
 class NativeTests(unittest.TestCase):
+    def test_checked_host_replay_samples_each_step_and_blocks_changed_repeats(self):
+        cart = HEADER + b'''function _init() cls(0) end
+function _update() printh('press:'..btnp()) end
+function _draw() cls(btn()) end
+'''
+        for register in (0, 255):
+            with self.subTest(register=register), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / 'home').mkdir()
+                (work / 'out').mkdir()
+                source = cart.replace(b'cls(0)', f'cls(0) poke(0x5f5c,{register})'.encode())
+                data = instrument(source, b'01010202', 2, False, screens=True, checked=True, host=True)
+                (work / 'probe.p8').write_bytes(data)
+                lines = run(DEFAULT, work, 'probe.p8', 5)
+                if register:
+                    self.assertNotIn(b'retroflux:complete:2', lines)
+                    continue
+                self.assertIn(b'retroflux:complete:2', lines)
+                self.assertEqual([x for x in lines if x.startswith(b'press:')], [b'press:1', b'press:2'])
+                hashes = [frame_hashes(work / 'out' / f'probe_{i}.png', 1)[0] for i in range(4)]
+                self.assertEqual(hashes[1], hashes[2])
+                self.assertEqual(len(set(hashes)), 3)
+
     def test_init_reads_unpressed_buttons_and_update_can_draw(self):
         cart = HEADER + b'''function _init() printh('initial:'..tostr(btnp(4))) end
 function _update60() cls(btnp(4) and 7 or 0) end

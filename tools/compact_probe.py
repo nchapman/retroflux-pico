@@ -1,7 +1,7 @@
 """Optional small diagnostic hook for stable, named PICO-8 callbacks.
 
 This is not native input. Only the default btnp delay and period are modeled;
-changes to the repeat registers are not tracked. Direct standalone flip() calls
+checked replay rejects changed repeat registers and explicit flips. In diagnostic mode flip() calls
 inside callbacks also advance the input. Audio reports each elapsed interval
 before a guest flip or on return from the update, before drawing. Check repeatability, completion and output length.
 """
@@ -32,7 +32,8 @@ def _packed(masks, stride):
         yield str(mask | edges << 8)
 
 
-def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *, screens=False) -> bytes:
+def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *,
+               screens=False, checked=False, host=False) -> bytes:
     """Instrument a converted .p8 without minifying it. Inputs are hex P1 masks."""
     if type(stride) is not int or stride not in (1, 2):
         raise ValueError('expected stride 1 or 2')
@@ -55,7 +56,15 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *, screens=
 
     if re.search(rb'\bfunction\s+flip\b|(?<![\w.:])flip\s*=(?!=)', code):
         raise ValueError('cannot instrument a replacement flip function')
-    masks = bytes.fromhex(inputs.decode())[::stride]
+    if host and not (checked and screens and stride == 2):
+        raise ValueError('host capture requires checked 30 Hz screens')
+    pads = bytes.fromhex(inputs.decode())
+    if checked:
+        if re.search(rb'\bflip\b', code):
+            raise ValueError('explicit flip not supported in checked replay')
+        if stride == 2 and pads[::2] != pads[1::2]:
+            raise ValueError('expected paired 30 Hz inputs')
+    masks = pads[::stride]
     packed = ','.join(_packed(masks, stride))
     init = f'local __rf_pads,__rf_step,__rf_edges=split("{packed}"),0,0'
     advance = '__rf_step+=1 __rf_edges=__rf_pads[__rf_step]'
@@ -79,6 +88,18 @@ def instrument(cart: bytes, inputs: bytes, stride: int, audio: bool, *, screens=
         clock = ''
         start = "if __rf_step==1 then extcmd('rec_frames') end"
         finish = "extcmd('screen',1) extcmd('video',1)"
+    if checked:
+        # The packed high bytes are valid only at the default repeat
+        # settings. Reject any other delay or period before consuming input.
+        advance = 'if peek2(0x5f5c)!=0 then stop() end ' + advance
+    if host:
+        # Capture the preceding step at tick entry, even after a missed
+        # draw. Advance the input and guest only on even host steps.
+        init += '\nlocal __rf_due'
+        clock = """if __rf_due!=nil then extcmd('screen',1) end
+ if #__rf_pads==0 then printh('retroflux:complete:2') stop() end
+ __rf_due=not __rf_due
+ if __rf_due then return end"""
     # Keep mask reads unless every reference calls btnp with a literal index.
     buttons = 'local e=(p or 0)==0 and __rf_edges or 0 return not b and e or e&1<<b!=0'
     if not screens and not re.search(rb'\bbtnp\b(?!\s*\(\s*[0-5]\s*[,\)])', code):
@@ -101,6 +122,16 @@ end
  poke(0x5f4c,__rf_edges)
  __rf_edges\\=256
 '''
+    if host:
+        draw = re.search(rb'\bfunction\s+_draw\s*\(\s*\)', code)
+        if (not draw or len(re.findall(rb'\b_draw\b', code)) != 1
+                or re.search(rb'\blocal\s+function\s+_draw\b', code)):
+            raise ValueError('expected a stable draw callback')
+        edits = [(draw.end(), draw.end(), b' if __rf_due then return end '),
+                 (update.start(), update.end(), b'function _update60()' + tick.encode())]
+        for begin, stop, replacement in sorted(edits, reverse=True):
+            lua = lua[:begin] + replacement + lua[stop:]
+        return header + marker + prelude.encode() + lua + rest[end:]
     flips = list(_FLIP.finditer(code))
     if audio:
         # Print before yielding, not on resume: otherwise the next update
