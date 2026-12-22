@@ -25,8 +25,12 @@ the [acceptance contract](ROADMAP.md).
 
 [GitHub Releases](https://github.com/nchapman/retroflux-pico/releases) provides
 standalone libretro cores for Linux and Windows x86-64, macOS ARM64 and
-Android ARM64. Extract the ZIP for your platform and load the core in a
-libretro frontend, then open a `.p8.png` cartridge. No official player, font
+Android ARM64. Starting with v0.1.1, look for
+`linux-armv7` for **Linux ARM 32-bit** devices such as the Miyoo Mini.
+It requires an ARMv7 hard-float libretro frontend, not x86 or Android.
+
+Extract the ZIP for your platform and load the core in a libretro
+frontend, then open a `.p8.png` cartridge. No official player, font
 or games are included. Each release also includes checksums and vendored
 source with offline build instructions.
 

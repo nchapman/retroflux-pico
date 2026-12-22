@@ -487,7 +487,7 @@ source = "git+https://github.com/nchapman/retroflux.git?rev=3d0635c5e0c05da87c62
 
 [[package]]
 name = "retroflux-pico"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "miniz_oxide 0.9.1",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-pico-libretro"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "retroflux-libretro-export",
  "retroflux-pico",

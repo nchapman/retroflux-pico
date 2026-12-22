@@ -12,7 +12,7 @@ retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "3d06
 retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "3d0635c5e0c05da87c6223a268eb7129744eefac" }
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 
