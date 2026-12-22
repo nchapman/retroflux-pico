@@ -110,23 +110,21 @@ impl Machine {
         self.state = State::default();
         self.rebind_storage = false;
     }
-    pub fn paced_audio(&mut self) -> Option<[[i16; 2]; 2196]> {
+    pub fn paced_audio_due(&self) -> bool {
         // One 2196-sample callback per twelve 183-sample ticks. Accumulate
         // half samples at 60 Hz, excluding the pre-cart BIOS step.
         let elapsed = self.state.frames.saturating_sub(1);
         let earned = self.state.paced_steps as u64 * 735;
-        if (elapsed % 4392) * 735 % 4392 >= earned || elapsed == 0 {
-            return None;
-        }
-        let mut buffer = [[0; 2]; 2196];
-        self.state.audio.render_into(&self.ram.0, &mut buffer);
-        Some(buffer)
+        elapsed != 0 && (elapsed % 4392) * 735 % 4392 < earned
+    }
+    pub fn paced_audio(&mut self, buffer: &mut [[i16; 2]; 2196]) {
+        self.state.audio.render_into(&self.ram.0, buffer);
     }
     pub fn audio_due(&self) -> bool {
         self.state.frames.is_multiple_of(2)
     }
-    pub fn audio(&mut self) -> [[i16; 2]; 735] {
-        self.state.audio.render(&self.ram.0)
+    pub fn audio(&mut self, buffer: &mut [[i16; 2]; 735]) {
+        self.state.audio.render_standard(&self.ram.0, buffer);
     }
     pub fn pixels(&self) -> [[u16; SIZE]; SIZE] {
         self.ram.pixels()

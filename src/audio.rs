@@ -8,6 +8,7 @@ mod synth;
 mod tests;
 
 use channel::Channel;
+use retroflux_dsp::floor_pcm;
 use synth::Noise;
 
 const RATE: f64 = 22050.0;
@@ -23,6 +24,31 @@ pub(crate) struct Audio {
     startup: bool,
     #[serde(default)]
     queued_pcm: u16,
+    // Temporary pair sums, overwritten before every use. Not device state.
+    #[serde(skip)]
+    pairs: PairSums,
+}
+
+#[derive(Clone)]
+struct PairSums(Vec<[i32; 2]>);
+
+impl Default for PairSums {
+    fn default() -> Self {
+        // Reserve the larger paced callback before any sound starts.
+        Self(vec![[0; 2]; 2196])
+    }
+}
+
+impl PairSums {
+    fn cleared(&mut self, len: usize) -> &mut [[i32; 2]] {
+        // Mixer probes can render longer spans than either host clock.
+        if len > self.0.len() {
+            self.0.resize(len, [0; 2]);
+        }
+        let pairs = &mut self.0[..len];
+        pairs.fill([0; 2]);
+        pairs
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -58,6 +84,7 @@ impl From<SavedAudio> for Audio {
             noise: saved.noise,
             startup: saved.startup,
             queued_pcm: saved.queued_pcm,
+            pairs: PairSums::default(),
         }
     }
 }
@@ -169,6 +196,9 @@ fn bus([a, b, c, d]: [i32; 4]) -> i32 {
     mix_pairs([a + b, c + d])
 }
 
+// Each voice already fits i16, including deliberately wrapped distortion.
+// Compressing two such values maps [-65536, 65534] back into i16, so Q0
+// saturation is exact at the pair, bus and final output boundaries.
 fn mix_pairs([first, second]: [i32; 2]) -> i32 {
     compress(compress(first) + compress(second))
 }
@@ -384,16 +414,21 @@ impl Audio {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&mut self, ram: &[u8]) -> [[i16; 2]; 735] {
+        let mut block = [[0; 2]; 735];
+        self.render_standard(ram, &mut block);
+        block
+    }
+
+    pub(crate) fn render_standard(&mut self, ram: &[u8], block: &mut [[i16; 2]; 735]) {
         // The asynchronous desktop driver leaves channel 0 at this phase.
         // The paced driver (render_into directly) starts it at zero, even
         // after idle callbacks. Buffer length alone doesn't select the phase.
         if self.startup {
             self.channels[0].start_at(26056);
         }
-        let mut block = [[0; 2]; 735];
-        self.render_into(ram, &mut block);
-        block
+        self.render_into(ram, block);
     }
 
     pub(crate) fn render_into(&mut self, ram: &[u8], block: &mut [[i16; 2]]) {
@@ -415,19 +450,19 @@ impl Audio {
         if sfx {
             // Noise draws are shared. Each effect consumes its entire
             // callback before the next channel, not one tick at a time.
-            let mut pairs = vec![[0; 2]; block.len()];
+            let pairs = self.pairs.cleared(block.len());
             for (i, ch) in self.channels.iter_mut().enumerate() {
                 if !idle[i] {
                     #[cfg(feature = "profile")]
                     crate::profile::Counter::Effects.add(block.len() as u64);
-                    for sums in &mut pairs {
+                    for sums in &mut *pairs {
                         sums[i / 2] +=
                             ch.sample(ram, &controls[i], &self.music, &mut self.noise, paused);
                     }
                 }
             }
-            for (output, sums) in block.iter_mut().zip(pairs) {
-                *output = [mix_pairs(sums) as i16; 2];
+            for (output, &sums) in block.iter_mut().zip(pairs.iter()) {
+                *output = [floor_pcm::<0>(mix_pairs(sums)); 2];
             }
         } else {
             block.fill([0; 2]);
@@ -460,11 +495,11 @@ impl Audio {
                         samples[i] = pcm;
                     }
                 }
-                *output = [compress(i32::from(output[0]) + bus(samples)) as i16; 2];
+                *output = [floor_pcm::<0>(compress(i32::from(output[0]) + bus(samples))); 2];
             }
         } else if sfx {
             for output in block.iter_mut() {
-                *output = [compress(i32::from(output[0])) as i16; 2];
+                *output = [floor_pcm::<0>(compress(i32::from(output[0]))); 2];
             }
         }
         for (ch, idle) in self.tracks.iter_mut().zip(idle) {

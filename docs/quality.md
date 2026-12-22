@@ -71,6 +71,45 @@ p99 and the slowest 60-step window as well as throughput. Profile a slow
 window before optimizing; compare the optimized path with a simple stepper
 at boundary cases. A matching digest is not a hardware correctness test.
 
+### Mixer regression checks
+
+`draw` runs without effects; `draw-sfx` runs the same draw callback with four
+looping voices. Both measure whole SDK steps. To isolate synthesis and check
+allocator activity, run the mixer probe alone (process-wide counters):
+
+```sh
+cargo test --locked --release --lib mixer_blocks -- --ignored --nocapture --test-threads=1
+```
+
+For each callback length (735 and 2,196 stereo pairs) and one or four
+square-wave voices, verify eight blocks against pre-change PCM hashes,
+then time 128 more. The allocation check covers both phases, not setup,
+the guest VM or the frontend. The mixer reserves 17,568 bytes for pair
+sums at initialization, outside serialized state. The SDK adapter renders
+into the block it submits, without returning an array by value.
+`retroflux-dsp` at `5f9709a` handles signed PCM conversion after limiting.
+Keep deliberate voice wrapping, shared noise order, callback clocks and
+pair compression in the core. The [FAKE-08 source](https://github.com/jtothebell/fake-08/blob/814991a2571ad3970e386cef48f3b148aa1c27b9/source/Audio.cpp)
+also duplicates mono to stereo, but its final clamp is not the official
+player's measured multi-stage limiter.
+
+On Apple M4 Max (Rust 1.99.0), against `ee9dfb9`, 20 alternating release
+pairs in `bench:compare` gave −0.02% for draw and −0.23% for draw-sfx.
+Both full digests matched. A separate build showed +3.26% for draw
+(MAD 2.30 percentage points) and −0.31% with effects. The four isolated
+mixer changes ranged from −1.62% to +0.80%, within twice their respective
+MADs. No reliable throughput gain. Retain this for removal of the per-block
+allocation/free and the extra 2,940 or 8,784 byte copy, not speed. A trial
+using output lanes as scratch slowed the mixer, so was dropped.
+
+All six public `audio_probe` modes (0–5) matched `ee9dfb9` byte for byte
+over 401,310 mono samples. This is regression evidence, not a new official
+capture. For the remaining [audio exceptions](../ROADMAP.md), first confirm
+repeatability around Pullfrog sample 21,961. Serial PCM currently counts
+bytes without reading sample data, and print control 7 consumes audio text
+without synthesis. Neither is established as the cause. Measure these with
+separate official probes before changing their behavior.
+
 ## Profiling without release overhead
 
 Use a **new private directory** for each run. The first command needs no
@@ -147,6 +186,6 @@ expression against wider arithmetic; no symbolic recording runs in production.
   committed guest stores, including packed framebuffer updates. Resolve
   aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
-- The native benchmark uses a generated draw callback. For gameplay, add
+- The native benchmark uses generated draw and SFX callbacks. For gameplay, add
   `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/3d0635c5e0c05da87c6223a268eb7129744eefac/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Never commit workload JSON.

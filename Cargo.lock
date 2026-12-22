@@ -447,6 +447,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "retroflux-dsp"
+version = "0.2.0"
+source = "git+https://github.com/nchapman/retroflux.git?rev=5f9709a5c42fd46c57b67782867b6c9a080a287b#5f9709a5c42fd46c57b67782867b6c9a080a287b"
+
+[[package]]
 name = "retroflux-input"
 version = "0.2.0"
 source = "git+https://github.com/nchapman/retroflux.git?rev=3d0635c5e0c05da87c6223a268eb7129744eefac#3d0635c5e0c05da87c6223a268eb7129744eefac"
@@ -495,12 +500,14 @@ dependencies = [
  "retroflux-compare",
  "retroflux-core",
  "retroflux-cpu",
+ "retroflux-dsp",
  "retroflux-libretro",
  "retroflux-sdk",
  "retroflux-test-host",
  "retroflux-trace",
  "serde",
  "serde_json",
+ "stats_alloc",
  "tempfile",
 ]
 
@@ -680,6 +687,12 @@ checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
 dependencies = [
  "version_check",
 ]
+
+[[package]]
+name = "stats_alloc"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 
 [[package]]
 name = "syn"
