@@ -24,9 +24,9 @@ window and at the first event that must stop it.
 - `mise run audit` needs `cargo-deny` (tested with 0.22.3) and current
   RustSec data. It checks advisories, licenses, duplicate versions and
   sources, including development dependencies. Inspect warnings and review
-  [the policy](../deny.toml) on lockfile changes. The license check excludes
-  unpublished packages, including this workspace and the pinned SDK. Review
-  those manually and resolve distribution rights separately.
+  [the policy](../deny.toml) on lockfile changes. The license check includes
+  the workspace and pinned SDK. Keep the [port notices](../NOTICE-FAKE-08)
+  with the [MIT license](../LICENSE); Cargo checks only package metadata.
 
 ## Cartridge and lifecycle checks
 

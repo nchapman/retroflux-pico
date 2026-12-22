@@ -9,11 +9,6 @@ exceptions = [
     { crate = "triple_buffer", allow = ["MPL-2.0"] },
 ]
 
-# No distribution license chosen. This also skips unpublished SDK crates;
-# review both before distribution. Do not treat this check as clearance.
-[licenses.private]
-ignore = true
-
 [bans]
 multiple-versions-include-dev = true
 multiple-versions = "warn"

@@ -88,6 +88,8 @@ binaries, firmware, content, saves, recordings and credentials private.
 
 ## License
 
-See [NOTICE-FAKE-08](NOTICE-FAKE-08) for port credits and upstream terms.
-[NOTICE-Retroflux](NOTICE-Retroflux) covers the Retroflux starter material.
-No separate license has been specified for the original emulator code.
+Retroflux Pico’s original code is available under the [MIT License](LICENSE),
+matching [FAKE-08](https://github.com/jtothebell/fake-08/blob/814991a2571ad3970e386cef48f3b148aa1c27b9/LICENSE.MD).
+Keep [the upstream credits and component terms](NOTICE-FAKE-08) and
+[the Retroflux starter notice](NOTICE-Retroflux) with redistributed copies.
+This does not cover the official PICO-8 player, fonts or third-party games.
