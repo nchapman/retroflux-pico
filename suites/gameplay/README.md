@@ -10,7 +10,10 @@ Keep these files private under `.retroflux/gameplay/standard/`:
 The replay tools use Retroflux Lab to read recordings and verify that each
 recording belongs to the supplied cart. `tools/game_audio.py` also checks the
 recording checksum against the selected route. No reference core or Lab
-project configuration is required.
+project configuration is required. On first use, [the Lab launcher](../../tools/lab.sh)
+builds the pinned revision with Cargo and caches it across projects. No global
+install or sibling checkout is needed. To use a trusted development build,
+set `RETROFLUX_LAB` to its executable path.
 
 See [official capture](../../docs/official-capture.md) for setup, commands
 and measurement limits. A valid input is not evidence of a matching replay.

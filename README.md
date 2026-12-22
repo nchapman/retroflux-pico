@@ -1,38 +1,43 @@
-# retroflux-pico
+# Retroflux Pico
 
-A Rust emulator targeting the **official PICO-8 0.2.7 desktop app**.
-It began as a [FAKE-08 port](NOTICE-FAKE-08). The core loads
-`.p8.png` cartridges and compiles guest code for a resumable Rust VM with
-16.16 arithmetic, tables, closures and coroutines. It runs 30/60 Hz callbacks,
-reads up to eight digital joypads, draws into memory-mapped video RAM and synthesizes
-music and sound effects. `src/machine.rs` owns the VM and devices;
-`src/lib.rs` adapts them to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md),
-and `libretro/` exports the same machine.
+Retroflux Pico is a Rust libretro core for playing PICO-8 cartridges.
 
-`btn` and `btnp` accept player indices 0–7; without arguments they pack P1
-and P2 into the low and high bytes. Available ports depend on the frontend.
-Guest `run()` restarts the current cart on the next host step. `stop()`
+<a id="downloads"></a>
+
+## Quick start
+
+1. Download the core ZIP for your frontend from [Releases](https://github.com/nchapman/retroflux-pico/releases).
+   Verify it against `SHA256SUMS` and extract it.
+2. Load the `retroflux_pico_libretro` library in your frontend. In RetroArch,
+   put the library in **Cores** and its `.info` file in **Core Info**.
+3. Open your own `.p8.png` cartridge, not a text `.p8` file or a screenshot.
+   No BIOS or official player is required. Games and the official font are
+   not included; the built-in font looks different.
+
+v0.1.1 includes Linux and Windows x86-64, macOS ARM64, Android ARM64
+(`arm64-v8a`, API 24+, not an APK) and `linux-armv7`. The latter is for
+32-bit ARMv7 hard-float Linux frontends such as those on the Miyoo Mini,
+not x86 or Android. The release workflow checks the Android and Linux ARM
+builds statically only.
+
+**Compatibility:** The core targets the official PICO-8 0.2.7 desktop app.
+It runs 30 and 60 Hz callbacks and synthesizes music and sound effects. The
+language and console API are incomplete. Unsupported calls can stop a cart.
+`menuitem` does nothing, and serial PCM tracks queue status without playing
+samples. `run()` restarts the current cart on the next host step. `stop()`
 holds the last screen until reset or restore rather than opening a shell.
 
-The dialect and console API are incomplete. Unsupported calls can stop a
-cartridge; `menuitem` is a no-op and serial PCM tracks queue status without
-playing samples. The default font differs from
-the reference. Gameplay, video and audio parity remain to be verified against
-the [acceptance contract](ROADMAP.md).
+## Controls, settings and saves
 
-## Downloads
-
-[GitHub Releases](https://github.com/nchapman/retroflux-pico/releases) provides
-standalone libretro cores for Linux and Windows x86-64, macOS ARM64 and
-Android ARM64. Starting with v0.1.1, look for
-`linux-armv7` for **Linux ARM 32-bit** devices such as the Miyoo Mini.
-It requires an ARMv7 hard-float libretro frontend, not x86 or Android.
-
-Extract the ZIP for your platform and load the core in a libretro
-frontend, then open a `.p8.png` cartridge. No official player, font
-or games are included. Each release also includes checksums and vendored
-source with offline build instructions.
+- **Joypads:** Use the D-pad to move, B for O and A for X. Up to eight
+  digital joypads are supported, depending on the frontend and cartridge.
+- **Audio callback clock** (`pico_audio_clock`): Leave it on `standard`
+  for normal play. `paced` is for [desktop audio comparisons](docs/official-capture.md#frozen-gameplay-audio-pilot).
+  The setting takes effect at startup. Reload the cart after changing it
+  and restore states with the same clock.
+- **Saves:** A 2 MiB save state does not rewind the frontend's separate
+  288-byte save RAM (`cartdata`). Restore both together to reproduce a
+  branch with its original save data.
 
 ## Upgrading
 
@@ -43,47 +48,45 @@ Start a fresh session rather than loading those states.
 
 ## Build and test
 
-Install mise and a C compiler/linker (on Linux also install `pkg-config`,
-`libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
+For a ROM-free build from a checkout, install mise, Python 3 and a C
+compiler/linker. On Debian or Ubuntu also install `pkg-config`,
+`libasound2-dev` and `libudev-dev`. Leave `PICO_FONT` unset, review
+[mise.toml](mise.toml) and run from the repository root:
 
 ```sh
 mise trust
 mise install
-mise tasks
 mise run check
 mise run build:export
 ```
 
-The [gameplay inputs](suites/gameplay/README.md) use Retroflux Lab to
-read recordings. The first Lab run
-builds the pinned release with Cargo and caches it across projects. No global
-install or sibling checkout is needed. For a trusted development build, set
-`RETROFLUX_LAB` to its executable path.
+`build:export` builds the locked release workspace in `target/release/`
+(e.g. `libretroflux_pico_libretro.so` on Linux). `main` includes mixer and
+pitch lookup changes since v0.1.1. To rebuild a release offline, use its
+vendored source archive and follow `REBUILD.txt`.
 
-See [quality checks](docs/quality.md) for coverage, dependency audits,
-advisory lints and ROM-free benchmark comparisons.
-
-Public checks use generated cartridges and an original tiny font. No reference
-core, game or firmware is required. For a private build, set `PICO_FONT` to
-an absolute path to a legally obtained 2,048-byte font (256 glyphs in byte
-order, eight rows each, low bit on the left) before building. The compiler
-embeds the font. Keep the file, path and resulting artifacts private. Unset
-`PICO_FONT` and rebuild to return to the default.
+For a private build, set `PICO_FONT` to the absolute path of a legally
+obtained 2,048-byte font (256 glyphs in byte order, eight rows each, low
+bit on the left) before building. The compiler embeds the font. Keep the
+file, path and resulting artifacts private. Unset `PICO_FONT` and rebuild
+to return to the default.
 
 ## Verification
 
-`mise run build:export` builds the locked release workspace. The core requires
-cartridge content. Save states are 2 MiB. The frontend owns the separate
-288-byte save RAM (`cartdata`); loading a state does not rewind that save.
-Restore both together to reproduce a branch with its original save data.
-See [quality checks](docs/quality.md) for the opt-in SDK/export comparison.
-Neither CI nor `check` proves parity.
+**Public:** `mise run check` checks formatting, lints, builds documentation
+and runs tests with generated cartridges. The [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
+and libretro export share [one machine](PLAN.md#architecture). Their
+[comparison is opt-in](docs/quality.md#cartridge-and-lifecycle-checks);
+neither CI nor `check` proves parity with the official player.
 
-Follow [official capture](docs/official-capture.md) to install the private
-macOS prerequisites. Run `mise run doctor`, then `mise run verify` for the
-official baseline: Signal Run, six PCM probes and Pico Frogger audio.
-This is not full 25-game coverage. The SDK and export use the same machine.
-Keep binaries, firmware, content, saves, recordings and credentials private.
+**Private:** Follow [official capture](docs/official-capture.md) on macOS
+with the [frozen inputs](suites/gameplay/README.md). Run `mise run doctor`,
+then `mise run verify` for Signal Run, six PCM probes and two seconds of
+Pico Frogger audio. This does not repeat the [25-game acceptance work](ROADMAP.md),
+which records earlier results and outstanding listening reviews. Keep
+binaries, firmware, content, saves, recordings and credentials private.
+
+## License
 
 See [NOTICE-FAKE-08](NOTICE-FAKE-08) for port credits and upstream terms.
 [NOTICE-Retroflux](NOTICE-Retroflux) covers the Retroflux starter material.

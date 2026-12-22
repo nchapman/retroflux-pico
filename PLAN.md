@@ -34,6 +34,9 @@ process-global machine, ambient file access or wall-clock driven frame loop.
   pixels with clipping, camera, fill patterns and draw palette. Apply the
   screen palette and output mode at presentation. A late palette write can
   change visible colors without changing framebuffer bytes.
+- **Input.** `btn` and `btnp` accept player indices 0–7. With no arguments
+  they pack P1 and P2 into the low and high bytes respectively. The
+  [joypad tests](tests/headless.rs) also exercise the last port.
 - **Scheduling.** Separate host calls, guest updates, input sampling, drawing
   and audio drain. Measure callback cadence at both 30 and 60 Hz.
   Test taps and held-button repeat across skipped updates.

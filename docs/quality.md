@@ -248,6 +248,8 @@ expression against wider arithmetic; no symbolic recording runs in production.
   committed guest stores, including packed framebuffer updates. Resolve
   aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
-- The native benchmark uses generated draw, SFX and music callbacks. For gameplay, add
-  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/native-workloads.md).
-  Supply a bounded ZIP resolver matching Lab. Never commit workload JSON.
+- The native benchmark uses generated draw, SFX and music callbacks. For
+  recorded gameplay, use [profiling with `--case`](#profiling-without-release-overhead).
+  The benchmark has no `--workload` option. If adding one, use the
+  [bounded reader](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/native-workloads.md)
+  and a bounded ZIP resolver matching Lab. Never commit workload JSON.

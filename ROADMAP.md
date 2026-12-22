@@ -68,8 +68,9 @@ establishes visual coverage and majority exact audio, not a listening verdict.
 
 ## Evidence for completion
 
-- Check the shared machine through both adapters. Align the starter export
-  metadata with cartridge and save-state requirements. Check
+- Check the shared machine through both adapters. Verify that the
+  [export metadata](libretro/core-info.toml) requires content and advertises
+  save states. Check
   decode → first guest callback → first visible frame on an original fixture
   and the pilot. Exercise cartridge reload, reset and alternating titles.
 - Every accepted recording has a watched gameplay event and frame, pinned
