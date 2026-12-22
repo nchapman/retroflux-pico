@@ -21,6 +21,15 @@ playing samples. The default font differs from
 the reference. Gameplay, video and audio parity remain to be verified against
 the [acceptance contract](ROADMAP.md).
 
+## Downloads
+
+[GitHub Releases](https://github.com/nchapman/retroflux-pico/releases) provides
+standalone libretro cores for Linux and Windows x86-64, macOS ARM64 and
+Android ARM64. Extract the ZIP for your platform and load the core in a
+libretro frontend, then open a `.p8.png` cartridge. No official player, font
+or games are included. Each release also includes checksums and vendored
+source with offline build instructions.
+
 ## Upgrading
 
 Remove `--features pico8-027` from old commands. There is now only one
@@ -72,7 +81,6 @@ official baseline: Signal Run, six PCM probes and Pico Frogger audio.
 This is not full 25-game coverage. The SDK and export use the same machine.
 Keep binaries, firmware, content, saves, recordings and credentials private.
 
-`NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.
-Choose and document a license for your work separately. Review dependencies,
-reference provenance and redistribution rights before copying or publishing
-anything. Both packages start with publishing disabled.
+See [NOTICE-FAKE-08](NOTICE-FAKE-08) for port credits and upstream terms.
+[NOTICE-Retroflux](NOTICE-Retroflux) covers the Retroflux starter material.
+No separate license has been specified for the original emulator code.

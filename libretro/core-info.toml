@@ -3,5 +3,6 @@ id = "retroflux_pico"
 expected_name = "retroflux-pico"
 display_name = "PICO-8 (retroflux-pico)"
 systemname = "PICO-8"
+license = "Unspecified (see notices)"
 supports_no_game = false
 savestate = true

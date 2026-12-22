@@ -1,0 +1,27 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable tag to package (e.g. v0.1.0)
+        required: true
+        type: string
+      publish:
+        description: Publish missing assets after verification
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: ${{ !github.event.deleted }}
+    uses: nchapman/retroflux/.github/workflows/package-release.yml@1f6cfe22165d2bac183451038c06722cbb7e2a74
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      publish: ${{ github.event_name == 'push' || inputs.publish }}
+      recipe: '1f6cfe22165d2bac183451038c06722cbb7e2a74'
