@@ -7,7 +7,7 @@ It began as a [FAKE-08 port](NOTICE-FAKE-08). The core loads
 reads up to eight digital joypads, draws into memory-mapped video RAM and synthesizes
 music and sound effects. `src/machine.rs` owns the VM and devices;
 `src/lib.rs` adapts them to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/3d0635c5e0c05da87c6223a268eb7129744eefac/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md),
 and `libretro/` exports the same machine.
 
 `btn` and `btnp` accept player indices 0–7; without arguments they pack P1

@@ -61,11 +61,15 @@ impl Core {
             frame.copy_save_ram_from(&storage)?;
         }
         if self.0.paced {
-            if let Some(buffer) = self.0.paced_audio() {
+            if self.0.paced_audio_due() {
+                let mut buffer = [[0; 2]; 2196];
+                self.0.paced_audio(&mut buffer);
                 frame.write_audio_pairs(&buffer)?;
             }
         } else if audio {
-            frame.write_audio_pairs(&self.0.audio())?;
+            let mut buffer = [[0; 2]; 735];
+            self.0.audio(&mut buffer);
+            frame.write_audio_pairs(&buffer)?;
         }
         frame.present(Pixels::Rgb565(&self.0.pixels()));
         Ok(Step::Continue)

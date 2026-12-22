@@ -1,5 +1,7 @@
 use super::Audio;
 
+mod mixer_bench;
+
 const ONE: i32 = 1 << 16;
 const SOUND: usize = 0x3200;
 const SONG: usize = 0x3100;
@@ -1564,6 +1566,23 @@ fn check_block(audio: &mut Audio, ram: &[u8]) {
     let actual = serde_json::to_string(audio).unwrap();
     let expected = serde_json::to_string(&reference).unwrap();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn pair_limiters_match_scalar_mixer_for_every_active_channel_mask() {
+    let mut ram = square();
+    for i in 1..4 {
+        ram.copy_within(SOUND..SOUND + 68, SOUND + 68 * i);
+    }
+    for mask in 0..16 {
+        let mut audio = Audio::default();
+        for i in 0..4 {
+            if mask & (1 << i) != 0 {
+                audio.call(&ram, "sfx", &[i * ONE, i * ONE]);
+            }
+        }
+        check_block(&mut audio, &ram);
+    }
 }
 
 #[test]

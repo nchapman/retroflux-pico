@@ -71,6 +71,107 @@ p99 and the slowest 60-step window as well as throughput. Profile a slow
 window before optimizing; compare the optimized path with a simple stepper
 at boundary cases. A matching digest is not a hardware correctness test.
 
+### Mixer regression checks
+
+`draw` runs without sound. The other cases run the same draw callback
+with [generated sound RAM](../examples/support/mixer.rs) shared with the
+isolated mixer. `solo` and `sfx` loop one and four squares. `noise` shares
+one stream across four changing pitches. `notes` cycles four waveforms,
+volumes and all eight note effects at staggered speeds, with crossfades;
+`filtered` adds detune, echo and damping to exercise nonplain synthesis.
+`music` repeats four tracks including noise and a filtered voice. `masked`
+adds two SFX over the first two tracks, so six voices advance, including
+the hidden noise track. These are synthetic loads, not gameplay weights.
+
+```sh
+cargo test --locked --features profile --example bench
+cargo test --locked --release --lib mixer_blocks -- --ignored --nocapture --test-threads=1
+mise run bench:compare -- 16dd3aa --pairs 16 --json
+```
+
+The first test (also in `check`) verifies varying PCM in every measured SDK
+block and exact per-bus work over 600 steps after 30 warm-up steps: 220,500
+stereo pairs per active channel, even when masked. Timing runs omit profiling.
+Run the second test alone: its allocator counters are process-wide. For both
+735 and 2,196 pairs, it checks eight blocks against `16dd3aa` mono PCM
+hashes and stereo equality, then times 128 blocks and prints the final audio
+state hash outside timing. To compare directly, copy the current mixer test
+and `examples/support/mixer.rs` into a temporary `git archive` of the base
+and alternate the release test binaries AB/BA.
+
+Both revisions allocated one 732-byte queue per console noise voice on first
+use (four in `noise`, one in `music`, two in `masked`), with no other warm-up
+allocator calls. No allocations, reallocations or frees in any timed loop.
+This excludes setup, VM, frontend and restore; a new noise voice can still
+allocate mid-session. Eagerly reserving all eight queues would cost 5,856
+bytes even on silent carts; no change to noise storage or saved state.
+
+The mixer reserves 17,568 bytes for pair sums at initialization, outside
+serialized state. The SDK adapter renders
+into the block it submits, without returning an array by value.
+`retroflux-dsp` at `b6e28c7` handles signed PCM conversion after limiting.
+Keep deliberate voice wrapping, shared noise order, callback clocks and
+pair compression in the core. The [FAKE-08 source](https://github.com/jtothebell/fake-08/blob/814991a2571ad3970e386cef48f3b148aa1c27b9/source/Audio.cpp)
+also duplicates mono to stereo, but its final clamp is not the official
+player's measured multi-stage limiter.
+
+### Six-bit pitch lookup against `16dd3aa`
+
+Plain notes and arpeggios previously repeated octave interpolation and
+phase-step truncation per sample. Cache the original result for all 64 keys
+(256 bytes, initialized once). Slides and transposed children still use the
+fractional path; no RAM, cursor or gain is cached. Tests compare all keys
+with the original calculation and check fractional child bends and filtered
+pitch. The SDK work counts above are unchanged.
+
+Apple M4 Max, Rust 1.99.0 release. Median **paired time change (%)**, not
+ratios of medians. Isolated results are 20 alternating pairs; SDK columns
+are two independent builds on a shared machine. All 14 isolated PCM and
+final audio state hashes and all eight full SDK digests matched. All six
+public `audio_probe` modes (0–5, 401,310 mono samples total) also matched
+byte for byte. Rebuild `cargo build --locked --release --example audio_probe`
+on each revision and compare `target/release/examples/audio_probe MODE`
+stdout. These checks do not involve the official player.
+
+| Case | 735 | 2,196 | SDK 10 pairs | SDK 16 pairs |
+| --- | ---: | ---: | ---: | ---: |
+| draw | — | — | +0.56 | +0.46 |
+| solo | −17.23 | −18.05 | −6.43 | −12.16 |
+| sfx | −19.19 | −18.17 | −14.16 | −12.51 |
+| noise | −13.07 | −11.18 | −10.51 | −8.76 |
+| notes | −13.63 | −13.09 | −16.15 | −9.04 |
+| filtered | −1.17 | −1.31 | +5.83 | +1.04 |
+| music | −8.75 | −7.92 | −8.53 | −7.79 |
+| masked | −10.33 | −10.31 | −16.26 | −11.87 |
+
+Retain the lookup for the repeatable plain-voice savings. The first 10-pair
+isolated run was noisy (MAD up to 13.5 percentage points); the repeat above
+had MAD 0.55–2.20 points. No speed claim for filtered voices, which bypass
+the table, or silent draw. In the SDK repeat, masked p95/p99 fell from
+152/165 to 138/148 µs, but filtered p99 rose from 109 to 113 µs. Slowest
+60-step windows were unstable (noise 5→62 ms, masked 129→13 ms); do not
+infer tail latency gains. No allocator optimization was tried: the only
+observed allocations were first-use noise queues, not per-tick work.
+
+### Earlier mixer integration
+
+On Apple M4 Max (Rust 1.99.0), against `ee9dfb9`, 20 alternating release
+pairs in `bench:compare` gave −0.02% for draw and −0.23% for draw-sfx.
+Both full digests matched. A separate build showed +3.26% for draw
+(MAD 2.30 percentage points) and −0.31% with effects. The four isolated
+mixer changes ranged from −1.62% to +0.80%, within twice their respective
+MADs. No reliable throughput gain. Retain this for removal of the per-block
+allocation/free and the extra 2,940 or 8,784 byte copy, not speed. A trial
+using output lanes as scratch slowed the mixer, so was dropped.
+
+All six public `audio_probe` modes (0–5) matched `ee9dfb9` byte for byte
+over 401,310 mono samples. This is regression evidence, not a new official
+capture. For the remaining [audio exceptions](../ROADMAP.md), first confirm
+repeatability around Pullfrog sample 21,961. Serial PCM currently counts
+bytes without reading sample data, and print control 7 consumes audio text
+without synthesis. Neither is established as the cause. Measure these with
+separate official probes before changing their behavior.
+
 ## Profiling without release overhead
 
 Use a **new private directory** for each run. The first command needs no
@@ -116,7 +217,7 @@ VM matches compiled Rust operations directly. `cpu.dispatch` counts those
 fetches, partitioned by `dist.cpu.op.*`. A fused handler that consumes extra
 slots counts once. An operation handed to the slow path isn't counted twice.
 `cpu.cycles` counts estimated guest cycle charges (including device work),
-not physical CPU cycles. The [CPU toolkit](https://github.com/nchapman/retroflux/tree/3d0635c5e0c05da87c6223a268eb7129744eefac/crates/retroflux-cpu)
+not physical CPU cycles. The [CPU toolkit](https://github.com/nchapman/retroflux/tree/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-cpu)
 provides word arithmetic for the two RNG registers. Tests replay its recorded
 expression against wider arithmetic; no symbolic recording runs in production.
 
@@ -147,6 +248,6 @@ expression against wider arithmetic; no symbolic recording runs in production.
   committed guest stores, including packed framebuffer updates. Resolve
   aliases at access time and leave unknown instruction PCs absent. Keep
   `retroflux-trace` optional; never ship a diagnostic build as the export.
-- The native benchmark uses a generated draw callback. For gameplay, add
-  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/3d0635c5e0c05da87c6223a268eb7129744eefac/docs/native-workloads.md).
+- The native benchmark uses generated draw, SFX and music callbacks. For gameplay, add
+  `--workload` to the probe with the [bounded reader](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/native-workloads.md).
   Supply a bounded ZIP resolver matching Lab. Never commit workload JSON.
