@@ -16,7 +16,7 @@ use retroflux_sdk::{
     Pixels, Step,
 };
 
-/// P1 in guest bit order: left, right, up, down, O, X.
+/// Each joypad in guest bit order: left, right, up, down, O, X.
 pub const BUTTONS: [Control; 6] = {
     const fn joy(id: u32) -> Control {
         Control {
@@ -37,12 +37,15 @@ impl Core {
         frame: &mut FrameContext<'_>,
         store: impl FnMut(usize, u8, u8),
     ) -> Result<Step, CoreError> {
-        let mut buttons = 0;
-        for (i, button) in BUTTONS.into_iter().enumerate() {
-            if frame.input(0, button) != 0 {
-                buttons |= 1 << i;
+        let buttons = std::array::from_fn(|port| {
+            let mut mask = 0;
+            for (i, button) in BUTTONS.into_iter().enumerate() {
+                if frame.input(port as u32, button) != 0 {
+                    mask |= 1 << i;
+                }
             }
-        }
+            mask
+        });
         let audio = self.0.audio_due();
         let mut storage = [0; machine::SAVE_SIZE];
         frame.copy_save_ram_into(&mut storage)?;

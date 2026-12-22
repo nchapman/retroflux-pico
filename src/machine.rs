@@ -9,11 +9,12 @@ use crate::{
     cart::Cart,
     runtime::{Program, Vm},
 };
-use devices::{Console, Input};
+use devices::{Command, Console, Input};
 use ram::Ram;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 
+const PLAYERS: usize = 8;
 pub(crate) const SIZE: usize = 128;
 pub(crate) const STATE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const SAVE_SIZE: usize = 32 + 256;
@@ -33,6 +34,9 @@ enum PacedSteps {
 #[derive(Serialize, Deserialize, Default)]
 struct State {
     frames: u64,
+    // Keep the host audio phase independent of a guest run() restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<(u64, Vec<u8>)>,
     // The next update earns both steps after a 30 Hz yield or missed 60 Hz draw.
     #[serde(default)]
     paced_steps: PacedSteps,
@@ -65,7 +69,9 @@ fn rejected_vm_leaves_cold_machine_uninitialized_and_restorable() {
     let mut running = Machine::new(&cart).unwrap();
     let mut storage = [0; SAVE_SIZE];
     for _ in 0..2 {
-        running.step(0, |_, _, _| {}, &mut storage).unwrap();
+        running
+            .step([0; PLAYERS], |_, _, _| {}, &mut storage)
+            .unwrap();
     }
     let mut good = vec![0; STATE_BYTES];
     running.save(&mut good).unwrap();
@@ -82,7 +88,7 @@ fn rejected_vm_leaves_cold_machine_uninitialized_and_restorable() {
     assert!(scratch == before);
 
     cold.restore(&good).unwrap();
-    cold.step(0, |_, _, _| {}, &mut storage).unwrap();
+    cold.step([0; PLAYERS], |_, _, _| {}, &mut storage).unwrap();
     assert_eq!(cold.pixels()[0][0], 0x194a);
 }
 
@@ -127,7 +133,7 @@ impl Machine {
     }
     pub fn step(
         &mut self,
-        buttons: u8,
+        buttons: [u8; PLAYERS],
         store: impl FnMut(usize, u8, u8),
         storage: &mut [u8; SAVE_SIZE],
     ) -> Result<bool, String> {
@@ -143,10 +149,8 @@ impl Machine {
                 data.fill(0);
             }
         }
-        state.input.previous = buttons;
+        state.input.latch(buttons, state.frames == 0);
         if state.frames == 0 {
-            // The BIOS tick calls update_buttons once before installing the cart.
-            state.input.wait_for_release = buttons & 0x30 != 0;
             state.audio.desktop_start();
             state.frames = 1;
             #[cfg(feature = "profile")]
@@ -164,7 +168,13 @@ impl Machine {
             state.vm = Some(vm);
         }
         state.audio.advance_fade(&self.ram.0);
+        let (epoch, parameter) = state
+            .launch
+            .as_ref()
+            .map_or((0, &[][..]), |(start, p)| (*start, p.as_slice()));
         let mut console = Console {
+            command: None,
+            parameter,
             bus: self.ram.bus(store),
             audio: &mut state.audio,
             rom: &self.cart.rom,
@@ -172,10 +182,9 @@ impl Machine {
             key: &mut state.key,
             storage,
             dirty: false,
-            buttons,
             input: &mut state.input,
             timing: &mut state.timing,
-            frame: state.frames,
+            frame: state.frames.wrapping_sub(epoch),
             sampled: false,
             skipped_draw: false,
         };
@@ -202,7 +211,26 @@ impl Machine {
             };
         }
         state.frames = state.frames.wrapping_add(1);
-        Ok(console.dirty)
+        let dirty = console.dirty;
+        if let Some(command) = console.command {
+            // Defer re-entry until the next step so even unconditional run()
+            // cannot restart indefinitely within a single host call.
+            let (vm, launch) = match command {
+                Command::Stop => (Vm::stopped(), None),
+                Command::Run(parameter) => {
+                    let mut vm = Vm::new();
+                    vm.install()?;
+                    (vm, Some((state.frames.wrapping_sub(1), parameter)))
+                }
+            };
+            *state = State {
+                frames: state.frames,
+                vm: Some(vm),
+                launch,
+                ..State::default()
+            };
+        }
+        Ok(dirty)
     }
     pub fn save(&self, bytes: &mut [u8]) -> Result<(), &'static str> {
         if bytes.len() != STATE_BYTES {

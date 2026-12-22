@@ -93,6 +93,17 @@ pub(super) struct Bus<'a, F> {
 }
 
 impl<F: FnMut(usize, u8, u8)> Bus<'_, F> {
+    // Guest run() reloads the cart and hardware registers, not the
+    // framebuffer, persistent data or general-purpose RAM.
+    pub fn restart(&mut self, rom: &[u8]) {
+        for (i, &byte) in rom.iter().enumerate() {
+            self.write(i, byte);
+        }
+        for (i, byte) in Ram::registers().into_iter().enumerate() {
+            self.write(0x5f00 + i, byte);
+        }
+    }
+
     pub fn write(&mut self, addr: usize, value: u8) {
         let before = std::mem::replace(&mut self.ram.0[addr], value);
         (self.store)(addr, before, value);

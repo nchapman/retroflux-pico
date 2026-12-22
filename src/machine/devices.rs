@@ -1,5 +1,5 @@
 //! Host-independent PICO-8 API. Numeric parameters arrive as raw 16.16 bits.
-use super::{SAVE_SIZE, ram::Bus};
+use super::{PLAYERS, SAVE_SIZE, ram::Bus};
 use crate::{
     audio::Audio,
     runtime::{Devices, Poll, Value},
@@ -8,17 +8,55 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Input {
+    // Preserve the original P1 checkpoint fields for single-player sessions.
+    #[serde(flatten)]
+    first: Pad,
+    #[serde(default, skip_serializing_if = "unused_pads")]
+    others: [Pad; PLAYERS - 1],
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Pad {
     // Last host sample is part of P8T2 checkpoints, not the guest edge detector.
-    pub previous: u8,
-    pub wait_for_release: bool,
+    previous: u8,
+    wait_for_release: bool,
     held: u8,
     pressed: u8,
     duration: [u32; 6],
 }
+fn unused_pads(pads: &[Pad; PLAYERS - 1]) -> bool {
+    pads.iter().all(|pad| *pad == Pad::default())
+}
+
 impl Input {
+    fn pads(&mut self) -> impl Iterator<Item = &mut Pad> {
+        std::iter::once(&mut self.first).chain(&mut self.others)
+    }
+
+    pub fn latch(&mut self, buttons: [u8; PLAYERS], bios: bool) {
+        for (pad, mask) in self.pads().zip(buttons) {
+            pad.previous = mask;
+            if bios {
+                pad.wait_for_release = mask & 0x30 != 0;
+            }
+        }
+    }
+}
+
+impl Pad {
     // BTNP ages once per update, with both registers in 30 Hz units.
     // Compare against the previous guest sample, not an intervening host step.
-    fn update(&mut self, buttons: u8, poll: Poll, ram: &[u8]) {
+    fn update(&mut self, poll: Poll, ram: &[u8]) {
+        let buttons = if self.wait_for_release {
+            self.wait_for_release = self.previous & 0x30 != 0;
+            0
+        } else {
+            self.previous
+        };
+        if buttons == 0 && self.held == 0 {
+            self.pressed = 0;
+            return;
+        }
         let scale = if poll == Poll::Update60 { 2 } else { 1 };
         let delay = match ram[0x5f5c] {
             0 => 15,
@@ -44,7 +82,14 @@ impl Input {
     }
 }
 
+pub(super) enum Command {
+    Stop,
+    Run(Vec<u8>),
+}
+
 pub(super) struct Console<'a, F> {
+    pub command: Option<Command>,
+    pub parameter: &'a [u8],
     pub bus: Bus<'a, F>,
     pub audio: &'a mut Audio,
     pub rom: &'a [u8],
@@ -52,7 +97,6 @@ pub(super) struct Console<'a, F> {
     pub key: &'a mut Option<[u8; 32]>,
     pub storage: &'a mut [u8; SAVE_SIZE],
     pub dirty: bool,
-    pub buttons: u8,
     pub timing: &'a mut super::timing::Timing,
     pub input: &'a mut Input,
     pub frame: u64,
@@ -109,16 +153,13 @@ impl<F: FnMut(usize, u8, u8)> Devices for Console<'_, F> {
             return;
         }
         self.sampled = true;
-        if self.input.wait_for_release {
-            self.input.wait_for_release = self.buttons & 0x30 != 0;
-            self.input.held = 0;
-            self.input.pressed = 0;
-            self.input.duration.fill(0);
-            self.bus.write(0x5f4c, 0);
-            return;
+        for (port, pad) in self.input.pads().enumerate() {
+            pad.update(poll, &self.bus.ram.0);
+            let addr = 0x5f4c + port;
+            if port == 0 || self.bus.ram.0[addr] != pad.held {
+                self.bus.write(addr, pad.held);
+            }
         }
-        self.input.update(self.buttons, poll, &self.bus.ram.0);
-        self.bus.write(0x5f4c, self.buttons);
     }
     fn random(&mut self, range: i32) -> i32 {
         if range == 0 {
@@ -154,19 +195,7 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
             _ => 1,
         };
         let result = match name {
-            "btn" | "btnp" => {
-                let addr = address();
-                let mask = if name == "btn" {
-                    self.input.held
-                } else {
-                    self.input.pressed
-                };
-                if args.is_empty() {
-                    Value::int(mask.into())
-                } else {
-                    Value::Bool(int(1) == 0 && addr < 6 && mask & (1 << addr) != 0)
-                }
-            }
+            "btn" | "btnp" => self.buttons(name == "btnp", args),
             // PICO-8 0.2.7 -x starts at tick 2 and advances before the
             // first callback. The first update60 shares the init host step.
             "time" | "t" => {
@@ -225,6 +254,9 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
                 return Ok(vec![]);
             }
             "cartdata" => Value::Bool(self.cartdata(args.first())),
+            "dget" | "dset" if self.key.is_none() => {
+                return Err(format!("{name} called before cartdata()"));
+            }
             "dget" => Value::Num(match address() {
                 addr @ 0..64 => self.read(0x5e00 + 4 * addr, 4),
                 _ => 0,
@@ -240,6 +272,19 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
                 let count = int(2).max(0);
                 self.audio.queue_pcm(count as u16);
                 Value::int(count)
+            }
+            "run" => {
+                let parameter = match args.first() {
+                    None | Some(Value::Nil) => vec![],
+                    Some(value) => value.bytes(),
+                };
+                self.bus.restart(self.rom);
+                self.command = Some(Command::Run(parameter));
+                return Ok(vec![]);
+            }
+            "stop" => {
+                self.command = Some(Command::Stop);
+                return Ok(vec![]);
             }
             "printh" | "menuitem" | "serial" => return Ok(vec![]),
             "print" => {
@@ -266,15 +311,36 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
 }
 
 impl<F> Console<'_, F> {
-    fn status(addr: usize) -> Value {
+    fn buttons(&self, edges: bool, args: &[Value]) -> Value {
+        // btn reads writable hardware registers. btnp reads the sampled
+        // edges, which guest writes must not manufacture.
+        let mask = |port: usize| {
+            if !edges {
+                self.bus.ram.0[0x5f4c + port] & 63
+            } else if port == 0 {
+                self.input.first.pressed
+            } else {
+                self.input.others[port - 1].pressed
+            }
+        };
+        let Some(button) = args.first() else {
+            return Value::int(u16::from_le_bytes([mask(0), mask(1)]).into());
+        };
+        let port = (args.get(1).map_or(0, Value::number) >> 16) as usize;
+        let bit = (button.number() >> 16) as usize;
+        Value::Bool(port < PLAYERS && bit < 6 && mask(port) & (1 << bit) != 0)
+    }
+
+    fn status(&self, addr: usize) -> Value {
         match addr {
             0 => Value::int(1),
-            4 | 6 | 31 | 100 => Value::string(vec![]),
+            4 | 31 | 100 => Value::string(vec![]),
             28 | 30 | 120..=122 => Value::Bool(false),
             101 => Value::Nil,
             109 | 111 => Value::int(256),
-            5 => Value::int(22),
-            7 | 8 => Value::int(60),
+            5 => Value::int(43),
+            6 => Value::string(self.parameter.to_vec()),
+            7 | 8 => Value::int(self.timing.frame_rate(addr == 8)),
             _ => Value::int(0),
         }
     }
@@ -316,7 +382,7 @@ impl<F: FnMut(usize, u8, u8)> Console<'_, F> {
                 if addr == 108 {
                     return Ok(vec![Value::int(self.audio.queued_pcm().into())]);
                 }
-                return Ok(vec![Self::status(addr as u16 as usize)]);
+                return Ok(vec![self.status(addr as u16 as usize)]);
             }
         }
         let values = self

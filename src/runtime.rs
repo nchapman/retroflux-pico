@@ -296,6 +296,12 @@ impl Vm {
             spare_frames: vec![],
         }
     }
+    pub fn stopped() -> Self {
+        let mut vm = Self::new();
+        vm.frames.clear();
+        vm
+    }
+
     pub fn validate(&mut self, program: &Program) -> Result<(), &'static str> {
         if self.frames.len() > MAX_FRAMES || self.objects.len() > 131072 || self.data(0).is_err() {
             return Err("invalid VM size or globals");
@@ -804,6 +810,12 @@ impl Vm {
                 if !skipped {
                     self.invoke_args(program, id, &mut stack[start..], results)?;
                 }
+            }
+            Value::Native(name) if matches!(name.as_str(), "run" | "stop") => {
+                // End the entire guest, even from a nested call or coroutine.
+                // The machine replaces this VM before the next host step.
+                devices.call(&name, &stack[start..])?;
+                return Ok(true);
             }
             Value::Native(name) if matches!(name.as_str(), "flip" | "yield" | "coresume") => {
                 let args = stack.split_off(start);

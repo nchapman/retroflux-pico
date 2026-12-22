@@ -91,6 +91,16 @@ the current frame budget. In 0.2.7 `-x` probes, 5,000 arithmetic iterations
 raised only the first appreciably; 40 clears raised both by about 0.293 at
 30 Hz or 0.586 at 60 Hz. These are estimates, not host timings or cycle-exact
 readings. Unpriced API work can still underreport usage.
+
+In separate 0.2.7 `-x` probes, `stat(5)` returned 43. `stat(7)` and `stat(8)`
+started at 30 and followed the callback rate. After 180 clears on the second
+update, updates 3–6 reported half rate for `stat(7)` only. `stat(0)` remains
+a placeholder, not a measurement of the guest heap.
+
+Button-register probes verified that writing 0x5f4c–0x5f53 changes `btn()`
+but not the sampled `btnp()` edges. This does not test physical controllers.
+The frozen routes cover P1; SDK tests also exercise P2 and P8, and the
+SDK/export parity fixture exercises P2 and P4.
 With a matching private font the comparison requires all 320 samples
 to match at RGB565. This does not establish full game parity.
 

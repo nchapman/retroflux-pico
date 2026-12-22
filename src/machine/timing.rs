@@ -91,6 +91,15 @@ impl Timing {
             }
         }
     }
+    pub fn frame_rate(&self, target: bool) -> i32 {
+        let hz = if self.usage.fast { 60 } else { 30 };
+        if !target && self.recovery > 0 {
+            hz / 2
+        } else {
+            hz
+        }
+    }
+
     pub fn draw_due(&mut self) -> bool {
         !std::mem::take(&mut self.skip)
     }

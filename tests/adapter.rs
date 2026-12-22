@@ -32,6 +32,8 @@ fn cartridge(background: u8) -> Vec<u8> {
             if btn(1) then x+=1 end
             if btn(0) then x-=1 end
             if btnp(4) then x+=4 end
+            if btnp(1,1) then x+=2 end
+            if btn(0,3) then x-=1 end
         end"
     );
     support::cart(code.as_bytes())
@@ -40,8 +42,8 @@ fn cartridge(background: u8) -> Vec<u8> {
 fn input(step: usize) -> Frame {
     use Button::{B, Left, Right};
     match step {
-        2 | 3 => buttons(&[(0, Right)]),
-        4 | 5 => buttons(&[(0, Left), (0, B)]),
+        2 | 3 => buttons(&[(0, Right), (1, Right)]),
+        4 | 5 => buttons(&[(0, Left), (0, B), (3, Left)]),
         7 => buttons(&[(0, B)]),
         _ => Frame::default(),
     }
@@ -106,13 +108,14 @@ impl Witness {
 #[test]
 fn guest_moves_on_held_directions_and_action_edges_with_active_sound() {
     let witness = Witness::record(1);
-    // flip samples P1 for the following resume. Holding B must move only once.
+    // flip samples all ports for the following resume. P2 moves on the
+    // initial edge only; P4 moves on both held frames.
     let positions = [
         None,
         Some(8),
-        Some(9),
-        Some(10),
-        Some(13),
+        Some(11),
+        Some(12),
+        Some(14),
         Some(12),
         Some(12),
         Some(16),

@@ -786,6 +786,154 @@ fn over_budget_draw_doubles_updates_for_two_presentations() {
 }
 
 #[test]
+fn frame_stats_report_the_callback_rate_and_overrun_recovery() {
+    for (callback, rate, stride) in [("_update", 30, 2), ("_update60", 60, 1)] {
+        let source = format!(
+            r#"
+            ok=stat(5)==43 and stat(7)==30 and stat(8)==30
+            n=0
+            function {callback}()
+             n+=1
+             local fps=(n>=3 and n<=6) and {rate}/2 or {rate}
+             ok=ok and stat(7)==fps and stat(8)=={rate}
+             if n==2 then for i=1,180 do cls() end end
+             if n==7 and ok then cls(8) end
+            end
+            function _draw() end
+        "#
+        );
+        let mut host = load(source.as_bytes());
+        host.run_frames(1 + 7 * stride).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes()
+        );
+    }
+}
+
+#[test]
+fn stop_aborts_nested_execution_and_holds_the_last_screen_across_restore() {
+    let mut host = load(
+        br#"
+        function _update60()
+         cls(8)
+         local f=stop
+         f("done")
+         cls(1)
+        end
+        function _draw() cls(2) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    let state = host.capture_state().unwrap();
+    for restore in [false, true] {
+        if restore {
+            host.restore_state(&state).unwrap();
+        }
+        host.run_frames(3).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes()
+        );
+    }
+    host.reset().unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0u16.to_ne_bytes()
+    );
+}
+
+#[test]
+fn run_reloads_rom_and_globals_but_preserves_work_ram_and_screen() {
+    let mut host = load(
+        br#"
+        if peek(0x4300)==0 then
+         old=1
+         poke(0,99) poke(0x4300,42) poke(0x8000,7)
+         pal(3,1) cls(9)
+         flip()
+         run("again")
+         cls(1)
+        else
+         if old==nil and peek(0)==0 and peek(0x4300)==42 and peek(0x8000)==7
+         and peek(0x5f03)==3 and pget(0,0)==9 and stat(6)=="again" and t()<0.04 then cls(8) end
+         stop()
+        end
+    "#,
+    );
+    host.run_frames(3).unwrap();
+    let state = host.capture_state().unwrap();
+    for restore in [false, true] {
+        if restore {
+            host.restore_state(&state).unwrap();
+        }
+        host.run_frames(2).unwrap();
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes()
+        );
+    }
+}
+
+#[test]
+fn joypads_keep_independent_edges_registers_and_repeat_after_restore() {
+    let mut host = load(
+        br#"
+        poke(0x5f5c,1)
+        n=0
+        function _update60()
+         n+=1
+         local edge=n==1 or n==3
+         if btn()==513 and btnp()==(edge and 513 or 0) and btn(1,1) and btnp(1,1)==edge
+         and btn(5,7) and btnp(5,7)==edge and not btn(5,8) and not btn(5,-1)
+         and peek(0x5f53)==32 then cls(8) else cls(1) end
+        end
+    "#,
+    );
+    host.run_frames(1).unwrap();
+    for _ in 0..3 {
+        host.input.push(
+            [
+                ((0, BUTTONS[0]), 1),
+                ((1, BUTTONS[1]), 1),
+                ((7, BUTTONS[5]), 1),
+            ]
+            .into(),
+        );
+    }
+    host.run_frames(1).unwrap();
+    let state = host.capture_state().unwrap();
+    for i in 0..3 {
+        if i == 1 {
+            host.restore_state(&state).unwrap();
+        }
+        if i != 0 {
+            host.run_frames(1).unwrap();
+        }
+        assert_eq!(
+            &host.video.last_frame().unwrap().data[..2],
+            &0xf809u16.to_ne_bytes()
+        );
+    }
+}
+
+#[test]
+fn button_register_writes_affect_held_buttons_not_sampled_edges() {
+    let mut host = load(
+        br#"
+        poke(0x5f4c,255,255)
+        if btn()==0x3f3f and btn(5,1) and not btn(6,1) and btnp()==0 then cls(8) end
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        &host.video.last_frame().unwrap().data[..2],
+        &0xf809u16.to_ne_bytes()
+    );
+}
+
+#[test]
 fn first_update60_sees_initial_direction_edge() {
     let mut host =
         load(b"function _update60() if btnp(0) then cls(8) elseif btn(0) then cls(1) end end");

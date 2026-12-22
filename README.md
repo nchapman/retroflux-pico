@@ -4,14 +4,20 @@ A Rust emulator targeting the **official PICO-8 0.2.7 desktop app**.
 It began as a [FAKE-08 port](NOTICE-FAKE-08). The core loads
 `.p8.png` cartridges and compiles guest code for a resumable Rust VM with
 16.16 arithmetic, tables, closures and coroutines. It runs 30/60 Hz callbacks,
-reads digital P1 input, draws into memory-mapped video RAM and synthesizes
+reads up to eight digital joypads, draws into memory-mapped video RAM and synthesizes
 music and sound effects. `src/machine.rs` owns the VM and devices;
 `src/lib.rs` adapts them to the
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/3d0635c5e0c05da87c6223a268eb7129744eefac/CORE_SDK.md),
 and `libretro/` exports the same machine.
 
+`btn` and `btnp` accept player indices 0–7; without arguments they pack P1
+and P2 into the low and high bytes. Available ports depend on the frontend.
+Guest `run()` restarts the current cart on the next host step. `stop()`
+holds the last screen until reset or restore rather than opening a shell.
+
 The dialect and console API are incomplete. Unsupported calls can stop a
-cartridge; `menuitem` and `serial` are no-ops. The default font differs from
+cartridge; `menuitem` is a no-op and serial PCM tracks queue status without
+playing samples. The default font differs from
 the reference. Gameplay, video and audio parity remain to be verified against
 the [acceptance contract](ROADMAP.md).
 

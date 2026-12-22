@@ -40,6 +40,68 @@ fn first_write() -> TestHost<Core> {
 }
 
 #[test]
+fn run_keeps_raw_save_bytes_but_requires_reopening_the_slot() {
+    let mut host = load(
+        br#"
+        if peek(0x4300)==0 then
+         cartdata("shared") dset(0,8) poke(0x4300,1) run()
+        end
+        local previous=peek4(0x5e00)
+        poke4(0x5e00,1)
+        if previous==8 and cartdata("shared") then cls(dget(0)) end
+        stop()
+    "#,
+    );
+    host.run_frames(2).unwrap();
+    let saved = host.save_ram().unwrap();
+    let state = host.capture_state().unwrap();
+    expect_color(&mut host, 1, FIRST);
+    host.restore_state(&state).unwrap();
+    expect_color(&mut host, 1, FIRST);
+    assert_eq!(host.save_ram().unwrap(), saved);
+}
+
+#[test]
+fn reopened_slot_writes_survive_state_only_restore_after_run() {
+    let mut host = load(
+        br#"
+        cartdata("shared")
+        if peek(0x4300)==0 then
+         dset(0,1) poke(0x4300,1) run()
+        end
+        flip()
+        cls(dget(0)) flip()
+        dset(0,8) flip()
+    "#,
+    );
+    host.run_frames(3).unwrap();
+    let state = host.capture_state().unwrap();
+    expect_color(&mut host, 1, SECOND);
+    host.run_frames(1).unwrap();
+    let live = host.save_ram().unwrap();
+    host.restore_state(&state).unwrap();
+    expect_color(&mut host, 1, FIRST);
+    assert_eq!(host.save_ram().unwrap(), live);
+}
+
+#[test]
+fn run_rejects_unbound_save_access_before_cartdata() {
+    for call in ["dget(0)", "dset(0,8)"] {
+        let program = format!(
+            r#"
+            if peek(0x4300)==0 then
+             cartdata("shared") poke(0x4300,1) run()
+            end
+            {call}
+        "#
+        );
+        let mut host = load(program.as_bytes());
+        let error = host.run_frames(3).unwrap_err();
+        assert!(error.to_string().contains("before cartdata"), "{error}");
+    }
+}
+
+#[test]
 fn state_only_restore_preserves_live_cartdata() {
     let mut host = first_write();
     let state = host.capture_state().unwrap();
