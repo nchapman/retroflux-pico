@@ -88,6 +88,7 @@ run = [
     "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
+    "cargo test --locked --features profile --example bench",
     "cargo test --locked --example profile",
     "cargo test --locked --features profile --example profile",
     "python3 -B tools/test_profile_run.py",

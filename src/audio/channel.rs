@@ -125,7 +125,13 @@ impl Playback {
     }
 
     fn pitch(&self, key: u8, plain: bool) -> f32 {
-        if plain {
+        if plain && self.parent.is_none() {
+            // Ordinary notes and arpeggios only select six-bit keys. Slides
+            // and transposed children still need fractional interpolation.
+            static PITCH: LazyLock<[f32; 64]> =
+                LazyLock::new(|| std::array::from_fn(|key| console_pitch(key as f32)));
+            PITCH[usize::from(key)]
+        } else if plain {
             self.plain_pitch(f32::from(key))
         } else {
             hz(key) * self.parent.as_ref().map_or(1.0, |parent| parent.hz_ratio)
@@ -656,5 +662,32 @@ impl Channel {
             Some(last) => i32::from(std::mem::replace(last, pcm as i16)),
             None => pcm,
         }
+    }
+}
+
+#[test]
+fn six_bit_pitch_matches_interpolation_without_bypassing_custom_bends() {
+    let mut play = Playback {
+        parent: None,
+        length: 0.0,
+        music: false,
+        release: false,
+    };
+    for key in 0..64 {
+        assert_eq!(play.pitch(key, true), console_pitch(f32::from(key)));
+        assert_eq!(play.pitch(key, false), hz(key));
+    }
+    play.parent = Some(ParentPitch {
+        filters: 0,
+        transpose: -0.5,
+        bend: 0.75,
+        hz_ratio: 1.25,
+    });
+    for key in 0..64 {
+        assert_eq!(
+            play.pitch(key, true),
+            console_pitch(f32::from(key) - 0.5) * 0.75
+        );
+        assert_eq!(play.pitch(key, false), hz(key) * 1.25);
     }
 }
