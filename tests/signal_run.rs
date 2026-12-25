@@ -4,7 +4,7 @@ mod fixture;
 #[path = "../examples/support/mod.rs"]
 mod support;
 
-use native_retroflux_pico::{BUTTONS, Core};
+use native_retroflux_p8::{BUTTONS, Core};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 

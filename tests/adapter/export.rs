@@ -102,7 +102,7 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
             "--release",
             "--locked",
             "-p",
-            "retroflux-pico-libretro",
+            "retroflux-p8-libretro",
             "--target-dir",
         ])
         .arg(&target)
@@ -110,7 +110,7 @@ fn real_export_matches_sdk_across_branches_resets_and_reloads() -> Result<(), Co
     assert!(status.success(), "failed to build workspace export");
     let library = target
         .join("release")
-        .join(format!("{DLL_PREFIX}retroflux_pico_libretro{DLL_SUFFIX}"));
+        .join(format!("{DLL_PREFIX}retroflux_p8_libretro{DLL_SUFFIX}"));
     let a = Witness::record(1);
     let b = Witness::record(8);
     assert!(a.frames[1].video != b.frames[1].video);

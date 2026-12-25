@@ -1,15 +1,16 @@
-# Retroflux Pico
+# Retroflux P8
 
-Retroflux Pico is a Rust libretro core for playing PICO-8 cartridges.
+Retroflux P8 is a Rust libretro core for playing PICO-8 cartridges.
 
 <a id="downloads"></a>
 
 ## Quick start
 
-1. Download the core ZIP for your frontend from [Releases](https://github.com/nchapman/retroflux-pico/releases).
+1. Download the core ZIP for your frontend from [Releases](https://github.com/nchapman/retroflux-p8/releases).
    Verify it against `SHA256SUMS` and extract it.
-2. Load the `retroflux_pico_libretro` library in your frontend. In RetroArch,
-   put the library in **Cores** and its `.info` file in **Core Info**.
+2. Load `retroflux_p8_libretro` in your frontend. Releases through v0.1.1
+   use the old name, `retroflux_pico_libretro`. In RetroArch, put the
+   library in **Cores** and its matching `.info` file in **Core Info**.
 3. Open your own `.p8.png` cartridge, not a text `.p8` file or a screenshot.
    No BIOS or official player is required. Games and the official font are
    not included; the built-in font looks different.
@@ -61,7 +62,7 @@ mise run build:export
 ```
 
 `build:export` builds the locked release workspace in `target/release/`
-(e.g. `libretroflux_pico_libretro.so` on Linux). `main` includes mixer and
+(e.g. `libretroflux_p8_libretro.so` on Linux). `main` includes mixer and
 pitch lookup changes since v0.1.1. To rebuild a release offline, use its
 vendored source archive and follow `REBUILD.txt`.
 
@@ -88,7 +89,7 @@ binaries, firmware, content, saves, recordings and credentials private.
 
 ## License
 
-Retroflux Pico’s original code is available under the [MIT License](LICENSE),
+Retroflux P8’s original code is available under the [MIT License](LICENSE),
 matching [FAKE-08](https://github.com/jtothebell/fake-08/blob/814991a2571ad3970e386cef48f3b148aa1c27b9/LICENSE.MD).
 Keep [the upstream credits and component terms](NOTICE-FAKE-08) and
 [the Retroflux starter notice](NOTICE-Retroflux) with redistributed copies.

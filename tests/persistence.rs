@@ -1,6 +1,6 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
-use native_retroflux_pico::Core;
+use native_retroflux_p8::Core;
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 use std::{env, fs, path::Path, process::Command};
@@ -156,7 +156,7 @@ impl Drop for SaveDir {
 
 #[test]
 fn cartdata_survives_process_restart_and_is_isolated() {
-    const READER: &str = "RETROFLUX_PICO_TEST_READER_DIR";
+    const READER: &str = "RETROFLUX_P8_TEST_READER_DIR";
     if let Some(dir) = env::var_os(READER) {
         let dir = Path::new(&dir);
         let mut host = boot_from(dir, CART, FIRST);
@@ -165,7 +165,7 @@ fn cartdata_survives_process_restart_and_is_isolated() {
         return;
     }
 
-    let dir = env::temp_dir().join(format!("retroflux-pico-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!("retroflux-p8-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let saves = SaveDir(dir);
     let dir = &saves.0;

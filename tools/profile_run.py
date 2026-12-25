@@ -81,7 +81,7 @@ def capture(args):
             cmd.append(cart)
         row = json.loads(subprocess.check_output(cmd, cwd=ROOT, input=masks, timeout=600))
         add_pass(case, row, frames, instrumented)
-    data = dict(schema='retroflux.profile.v1', project='retroflux-pico', revision=revision,
+    data = dict(schema='retroflux.profile.v1', project='retroflux-p8', revision=revision,
                 toolchain=toolchain, cases=[case],
                 drilldowns=[dict(counter='cpu.dispatch', groups=['cpu.op']),
                             dict(counter='api.calls', groups=['api'])])

@@ -2,7 +2,7 @@
 #[path = "support/mixer.rs"]
 mod mixer;
 mod support;
-use native_retroflux_pico::Core;
+use native_retroflux_p8::Core;
 use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::bench::{self, Inputs};
 use std::fmt::Write;
@@ -42,7 +42,7 @@ fn main() -> Result<(), CoreError> {
 #[cfg(feature = "profile")]
 #[test]
 fn active_mixer_work_after_warmup() {
-    use native_retroflux_pico::profile;
+    use native_retroflux_p8::profile;
     use retroflux_test_host::TestHost;
     for case in mixer::CASES {
         let cart = sound_cart(case);

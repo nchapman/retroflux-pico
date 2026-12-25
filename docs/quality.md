@@ -1,4 +1,4 @@
-# Checking retroflux-pico
+# Checking retroflux-p8
 
 The SDK adapter in `src/lib.rs` owns host callbacks; `libretro/` exports it.
 `src/cart.rs` decodes PNG cartridges. `src/syntax/` parses guest code and

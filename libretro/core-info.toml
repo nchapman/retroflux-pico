@@ -1,7 +1,7 @@
 # Lab reads the version and supported extensions from the compiled core.
-id = "retroflux_pico"
-expected_name = "retroflux-pico"
-display_name = "PICO-8 (retroflux-pico)"
+id = "retroflux_p8"
+expected_name = "retroflux-p8"
+display_name = "PICO-8 (retroflux-p8)"
 systemname = "PICO-8"
 license = "MIT"
 supports_no_game = false

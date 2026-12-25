@@ -1,7 +1,7 @@
 //! Emit the mono PCM from the SDK running the original audio diagnostic.
 mod support;
 
-use native_retroflux_pico::Core;
+use native_retroflux_p8::Core;
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 use std::io::{self, Write};

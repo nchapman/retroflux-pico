@@ -1,6 +1,6 @@
 #[path = "../examples/support/mod.rs"]
 mod support;
-use native_retroflux_pico::{BUTTONS, Core};
+use native_retroflux_p8::{BUTTONS, Core};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
@@ -988,7 +988,7 @@ fn skipped_update_does_not_latch_p1() {
 #[cfg(feature = "profile")]
 #[test]
 fn only_the_empty_wait_between_draw_and_update_skips_collection() {
-    use native_retroflux_pico::profile;
+    use native_retroflux_p8::profile;
     let mut host = load(
         br#"
         local items={{1}}
@@ -1009,7 +1009,7 @@ fn only_the_empty_wait_between_draw_and_update_skips_collection() {
 #[cfg(feature = "profile")]
 #[test]
 fn counts_guest_updates_separately_from_host_calls() {
-    use native_retroflux_pico::profile;
+    use native_retroflux_p8::profile;
     let mut host = load(DRAW);
     profile::take();
     host.run_frames(5).unwrap();

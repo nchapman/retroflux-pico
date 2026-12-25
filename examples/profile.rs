@@ -1,6 +1,6 @@
 //! One release pass for tools/profile_run.py. Never time a counter build.
 mod support;
-use native_retroflux_pico::{BUTTONS, Core};
+use native_retroflux_p8::{BUTTONS, Core};
 use retroflux_core::{Host, Session};
 use retroflux_sdk::{Content, CoreError, NativeSession, Step};
 use retroflux_test_host::{AudioCount, LatestAv, VideoCount, bench, conformance::Frame};
@@ -39,7 +39,7 @@ fn measure(content: Content<'_>, route: &[Frame], skip: usize) -> Result<Value, 
         });
         #[cfg(feature = "profile")]
         if i == skip {
-            native_retroflux_pico::profile::take(); // Exclude load and pre-roll.
+            native_retroflux_p8::profile::take(); // Exclude load and pre-roll.
         }
         #[cfg(not(feature = "profile"))]
         let start = std::time::Instant::now();
@@ -55,7 +55,7 @@ fn measure(content: Content<'_>, route: &[Frame], skip: usize) -> Result<Value, 
         #[cfg(not(feature = "profile"))]
         times.push(elapsed.as_nanos().max(1));
         #[cfg(feature = "profile")]
-        for (name, count) in native_retroflux_pico::profile::take() {
+        for (name, count) in native_retroflux_p8::profile::take() {
             let series = counters.entry(name).or_default();
             if series.len() != i - skip {
                 return Err(format!("duplicate or missing counter {name}").into());

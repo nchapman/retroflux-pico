@@ -5,7 +5,7 @@ mod export;
 #[path = "../examples/support/mod.rs"]
 mod support;
 
-use native_retroflux_pico::Core;
+use native_retroflux_p8::Core;
 use retroflux_compare::{
     capture::{Capture, Output},
     parity::{Frame, buttons},

@@ -1,5 +1,5 @@
 //! Replay one byte of digital P1 input per host step and emit mono s16le PCM.
-use native_retroflux_pico::{BUTTONS, Core};
+use native_retroflux_p8::{BUTTONS, Core};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 use std::io::{self, Read, Write};

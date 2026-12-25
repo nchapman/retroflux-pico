@@ -19,14 +19,14 @@ license = "MIT"
 publish = false
 
 [package]
-name = "retroflux-pico"
+name = "retroflux-p8"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "native_retroflux_pico"
+name = "native_retroflux_p8"
 
 [features]
 diagnostics = ["dep:retroflux-trace"]
